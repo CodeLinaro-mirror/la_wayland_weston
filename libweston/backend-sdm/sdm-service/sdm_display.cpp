@@ -842,6 +842,15 @@ DisplayError SdmDisplay::FreeLayerStack() {
     layer->dirty_regions.erase(layer->dirty_regions.begin(),
                 layer->dirty_regions.end());
 
+    if (layer->lut_3d.lutEntries != nullptr) {
+      delete[] layer->lut_3d.lutEntries;
+      layer->lut_3d.lutEntries = nullptr;
+    }
+    if (layer->lut_3d.gridEntries != nullptr) {
+      delete[] layer->lut_3d.gridEntries;
+      layer->lut_3d.gridEntries = nullptr;
+    }
+
     delete layer;
   }
   layer_stack_ = {};
