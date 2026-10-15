@@ -2202,14 +2202,8 @@ drm_backend_create(struct weston_compositor *compositor,
 
 	wl_list_insert(&compositor->backend_list, &b->base.link);
 
-	int fd = open("/dev/kgsl-3d0", O_RDWR);
-	if (fd < 0) {
+	if (access("/dev/kgsl-3d0", R_OK | W_OK) != 0)
 		config->renderer = WESTON_RENDERER_PIXMAN;
-	}
-	if (fd >= 0) {
-		close(fd);
-		fd = -1;
-	}
 
 	if (parse_gbm_format(config->gbm_format,
 			     pixel_format_get_info(DRM_FORMAT_XRGB8888),
