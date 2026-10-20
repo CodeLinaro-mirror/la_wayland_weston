@@ -254,18 +254,16 @@ spa_pod_build_format(struct spa_pod_builder *builder,
 	return spa_pod_builder_pop(builder, &f);
 }
 
-static int
-pipewire_output_connect(struct pipewire_output *output)
+static void
+pipewire_output_build_spa(struct pipewire_output *output, const struct spa_pod **params)
 {
 	uint8_t buffer[1024];
 	struct spa_pod_builder builder =
 		SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[2];
 	int i = 0;
-	int ret;
 
+	/* TODO: Add support for modifier discovery and negotiation. */
 	if (pipewire_backend_has_dmabuf_allocator(output->backend)) {
-		/* TODO: Add support for modifier discovery and negotiation. */
 		uint64_t modifier[] = { DRM_FORMAT_MOD_LINEAR };
 		params[i++] = spa_pod_build_format(&builder,
 						   output->base.current_mode->width,
@@ -280,6 +278,16 @@ pipewire_output_connect(struct pipewire_output *output)
 					   output->base.current_mode->height,
 					   output->base.current_mode->refresh / 1000,
 					   output->pixel_format->format, NULL);
+}
+
+static int
+pipewire_output_connect(struct pipewire_output *output)
+{
+	const struct spa_pod *params[2];
+	int i = 0;
+	int ret;
+
+	pipewire_output_build_spa(output, params);
 
 	ret = pw_stream_connect(output->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
 				PW_STREAM_FLAG_DRIVER |
@@ -1205,6 +1213,16 @@ pipewire_set_dpms(struct weston_output *base, enum dpms_enum level)
 	}
 }
 
+static void
+pipewire_update_resize(struct pipewire_output *output, int32_t width, int32_t height)
+{
+	const struct spa_pod *params[2];
+
+	pipewire_output_build_spa(output, params);
+	pw_stream_update_params(output->stream, params, 2);
+}
+
+
 static int
 pipewire_switch_mode(struct weston_output *base, struct weston_mode *target_mode)
 {
@@ -1226,6 +1244,7 @@ pipewire_switch_mode(struct weston_output *base, struct weston_mode *target_mode
 	fb_size.height = target_mode->height;
 
 	weston_renderer_resize_output(base, &fb_size);
+	pipewire_update_resize(output, fb_size.width, fb_size.height);
 
 	return 0;
 }
