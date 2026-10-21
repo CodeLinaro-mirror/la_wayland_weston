@@ -30,16 +30,15 @@
 # Use remoting-client-receive.bash script on the remote side to
 # display incoming content
 
-if [ -z $1 -o -z $2 -o -z $3 ]; then
-	echo "stream-pipewire.sh pipewire_id host_ip host_port"
+if [ -z $1 -o -z $2 ]; then
+	echo "stream-pipewire.sh host_ip host_port"
 	exit 127
 fi
 
-pipewire_id=$1
-host=$2
-port=$3
+host=$1
+port=$2
 
-gst-launch-1.0 rtpbin name=rtpbin ! pipewiresrc path=${pipewire_id} ! videoconvert ! \
+gst-launch-1.0 rtpbin name=rtpbin ! pipewiresrc target-object="weston.pipewire" min-buffers=8 ! videoconvert ! \
 	video/x-raw,format=I420 ! jpegenc ! rtpjpegpay ! \
 	rtpbin.send_rtp_sink_0 rtpbin.send_rtp_src_0 ! \
 	udpsink name=sink host=${host} port=$port rtpbin.send_rtcp_src_0 ! \
