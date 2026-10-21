@@ -206,6 +206,15 @@ paint_node_damage_below(struct weston_paint_node *pnode,
 		if (lower_node == pnode)
 			break;
 
+		/* If this paint node is fully blended, then any content
+		 * that can be seen through it on other planes won't
+		 * need to be redrawn, because those planes are already
+		 * current for this node's entire visible region.
+		 */
+		if (lower_node->plane != pnode->plane &&
+		    pnode->is_fully_blended)
+			continue;
+
 		pixman_region32_union(&lower_node->damage, &lower_node->damage,
 				      visible_region);
 	}
