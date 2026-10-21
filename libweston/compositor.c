@@ -568,7 +568,7 @@ paint_node_update_late(struct weston_paint_node *pnode)
 	/* On a plane change, or view change, we need to damage where the paint
 	 * node is going to be.
 	 */
-	if ((pnode->plane && (plane_dirty || prot_dirty)) || view_dirty)
+	if (plane_dirty || view_dirty || prot_dirty)
 		pixman_region32_copy(&pnode->damage, &pnode->visible);
 
 	if (plane_dirty) {
