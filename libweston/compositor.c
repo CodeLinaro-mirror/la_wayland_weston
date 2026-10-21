@@ -157,7 +157,6 @@ weston_view_dirty_paint_nodes(struct weston_view *view)
 	wl_list_for_each(node, &view->paint_node_list, view_link) {
 		assert(node->surface == view->surface);
 		node->status |= WESTON_PAINT_NODE_VIEW_DIRTY;
-		node->status |= WESTON_PAINT_NODE_VISIBILITY_DIRTY;
 	}
 }
 
@@ -599,8 +598,7 @@ paint_node_update_late(struct weston_paint_node *pnode)
 		get_placeholder_color(pnode, &pnode->solid);
 	}
 
-	pnode->status &= ~(WESTON_PAINT_NODE_VISIBILITY_DIRTY |
-			   WESTON_PAINT_NODE_VIEW_DIRTY |
+	pnode->status &= ~(WESTON_PAINT_NODE_VIEW_DIRTY |
 			   WESTON_PAINT_NODE_PLANE_DIRTY |
 			   WESTON_PAINT_NODE_PROTECTION_DIRTY);
 
@@ -1523,8 +1521,7 @@ weston_paint_node_move_to_plane(struct weston_paint_node *pnode,
 
 	pnode->plane_next = plane;
 
-	pnode->status |= WESTON_PAINT_NODE_PLANE_DIRTY |
-			 WESTON_PAINT_NODE_VISIBILITY_DIRTY;
+	pnode->status |= WESTON_PAINT_NODE_PLANE_DIRTY;
 }
 
 WL_EXPORT const pixman_region32_t *
@@ -1548,8 +1545,6 @@ paint_node_mask_to_str(enum weston_paint_node_status pnode_status)
 		return "output";
 	case WESTON_PAINT_NODE_VIEW_DIRTY:
 		return "view";
-	case WESTON_PAINT_NODE_VISIBILITY_DIRTY:
-		return "visibility";
 	case WESTON_PAINT_NODE_PLANE_DIRTY:
 		return "plane";
 	case WESTON_PAINT_NODE_BUFFER_DIRTY:

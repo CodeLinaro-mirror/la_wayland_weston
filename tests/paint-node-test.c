@@ -130,8 +130,7 @@ paint_node_status_on_repaint(struct wet_testsuite_data *suite_data)
 	changes = get_paint_node_status(client, suite_data);
 	test_assert_enum_eq(changes,
 			    (WESTON_PAINT_NODE_BUFFER_DIRTY |
-			     WESTON_PAINT_NODE_VIEW_DIRTY |
-			     WESTON_PAINT_NODE_VISIBILITY_DIRTY));
+			     WESTON_PAINT_NODE_VIEW_DIRTY));
 
 	/* a new buffer */
 	client_push_breakpoint(client, suite_data,
@@ -149,8 +148,7 @@ paint_node_status_on_repaint(struct wet_testsuite_data *suite_data)
 	changes = get_paint_node_status(client, suite_data);
 	test_assert_enum_eq(changes,
 			    (WESTON_PAINT_NODE_BUFFER_DIRTY |
-			     WESTON_PAINT_NODE_VIEW_DIRTY |
-			     WESTON_PAINT_NODE_VISIBILITY_DIRTY));
+			     WESTON_PAINT_NODE_VIEW_DIRTY));
 
 	/* an opaque buffer moving will change visibility */
 	client_push_breakpoint(client, suite_data,
@@ -165,8 +163,7 @@ paint_node_status_on_repaint(struct wet_testsuite_data *suite_data)
 	changes = get_paint_node_status(client, suite_data);
 	test_assert_enum_eq(changes,
 			    (WESTON_PAINT_NODE_BUFFER_DIRTY |
-			     WESTON_PAINT_NODE_VIEW_DIRTY |
-			     WESTON_PAINT_NODE_VISIBILITY_DIRTY));
+			     WESTON_PAINT_NODE_VIEW_DIRTY));
 
 	/* a new surface rebuilds the view list */
 	client_push_breakpoint(client, suite_data,
