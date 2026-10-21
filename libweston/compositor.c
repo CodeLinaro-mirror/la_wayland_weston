@@ -647,7 +647,7 @@ weston_paint_node_create(struct weston_surface *surface,
 	pixman_region32_init(&pnode->visible_previous);
 	pixman_region32_init(&pnode->clipped_view);
 
-	pnode->plane = &pnode->output->primary_plane;
+	pnode->plane = NULL;
 	pnode->plane_next = NULL;
 
 	pnode->view_transform_matrix = &view->transform.matrix;
