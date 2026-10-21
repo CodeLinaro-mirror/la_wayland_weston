@@ -157,24 +157,7 @@ weston_view_dirty_paint_nodes(struct weston_view *view)
 	wl_list_for_each(node, &view->paint_node_list, view_link) {
 		assert(node->surface == view->surface);
 		node->status |= WESTON_PAINT_NODE_VIEW_DIRTY;
-
-		/* We currently only place single surfaces on non-primary
-		 * planes, and those planes are positioned within the
-		 * scene graph based on geometry.
-		 *
-		 * When an opaque surface moves, even if it's on a
-		 * plane, we need to post damage beneath it as it has
-		 * been occluding updates from lower surfaces.
-		 *
-		 * However, a surface on a plane that is not opaque has
-		 * not been hiding updates below it, so we can make a
-		 * small optimization here to prevent wasteful draws
-		 * when moving a non-opaque surface on a plane, like
-		 * the mouse cursor.
-		 */
-		if (node->plane == &node->output->primary_plane ||
-		    !node->is_fully_blended)
-			node->status |= WESTON_PAINT_NODE_VISIBILITY_DIRTY;
+		node->status |= WESTON_PAINT_NODE_VISIBILITY_DIRTY;
 	}
 }
 
