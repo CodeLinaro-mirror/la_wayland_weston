@@ -552,24 +552,19 @@ paint_node_update_late(struct weston_paint_node *pnode)
 	bool plane_dirty = pnode->status & WESTON_PAINT_NODE_PLANE_DIRTY;
 	bool prot_dirty = pnode->status & WESTON_PAINT_NODE_PROTECTION_DIRTY;
 
-	/* The geoemtry may be shrinking, so we shouldn't just
-	 * add the old visible region to our damage region, because
-	 * our damage region shouldn't contain anything outside of
-	 * our geometry.
-	 *
-	 * On a plane change, we need to damage below now before
-	 * we update visibility.
+	/* On a plane, view, or prot change, we need to damage where the paint
+	 * node used to be, and where it's going to be.
 	 */
-	if (view_dirty || plane_dirty)
+	if (view_dirty || plane_dirty || prot_dirty) {
+		/* To damage the old region we must add damage to all the
+		 * paint nodes below the current node. We must do this before
+		 * we handle any new plane assignment.
+		 */
 		paint_node_damage_below(pnode, &pnode->visible_previous);
+		pixman_region32_copy(&pnode->damage, &pnode->visible);
+	}
 
 	paint_node_update_view_visibility_mask(pnode);
-
-	/* On a plane change, or view change, we need to damage where the paint
-	 * node is going to be.
-	 */
-	if (plane_dirty || view_dirty || prot_dirty)
-		pixman_region32_copy(&pnode->damage, &pnode->visible);
 
 	if (plane_dirty) {
 		assert(pnode->plane_next);
