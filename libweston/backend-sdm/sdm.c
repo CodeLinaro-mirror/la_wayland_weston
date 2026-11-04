@@ -1576,10 +1576,27 @@ planes_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 	}
 }
 
+/* SDM programs the panel through the HAL; there is no KMS "max bpc"
+ * property to set. */
+static void
+drm_output_set_max_bpc(struct weston_output *base, unsigned max_bpc)
+{
+}
+
+/* The content type hint is not supported by SDM; accept and ignore it. */
+static int
+drm_output_set_content_type(struct weston_output *base,
+			    const char *content_type)
+{
+	return 0;
+}
+
 static const struct weston_drm_output_api api = {
-	drm_output_set_mode,
-	drm_output_set_gbm_format,
-	drm_output_set_seat,
+	.set_mode = drm_output_set_mode,
+	.set_gbm_format = drm_output_set_gbm_format,
+	.set_seat = drm_output_set_seat,
+	.set_max_bpc = drm_output_set_max_bpc,
+	.set_content_type = drm_output_set_content_type,
 };
 
 static struct drm_backend *
