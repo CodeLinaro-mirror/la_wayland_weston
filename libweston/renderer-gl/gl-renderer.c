@@ -55,6 +55,8 @@
 #include "vertex-clipping.h"
 #include "linux-dmabuf.h"
 #include "linux-dmabuf-unstable-v1-server-protocol.h"
+#include "gbm_priv.h"
+#include "gbm-buffer-backend.h"
 #include "linux-explicit-synchronization.h"
 #include "output-capture.h"
 #include "pixel-formats.h"
@@ -3935,6 +3937,192 @@ gl_renderer_import_dmabuf(struct weston_compositor *ec,
 }
 
 static void
+gl_renderer_destroy_gbm_buffer(struct gbm_buffer *gbm_buf)
+{
+	struct gl_buffer_state *gb = gbm_buffer_backend_get_user_data(gbm_buf);
+
+	gbm_buffer_backend_set_user_data(gbm_buf, NULL, NULL);
+	destroy_buffer_state(gb);
+}
+
+static GLenum
+choose_texture_gbm_buf_target(struct gbm_buffer *gbm_buf)
+{
+	if (gbm_buf->num_planes > 1)
+		return GL_TEXTURE_EXTERNAL_OES;
+
+	switch (gbm_buf->format & ~DRM_FORMAT_BIG_ENDIAN) {
+	case DRM_FORMAT_YUYV:
+	case DRM_FORMAT_YVYU:
+	case DRM_FORMAT_UYVY:
+	case DRM_FORMAT_VYUY:
+	case DRM_FORMAT_AYUV:
+	case DRM_FORMAT_XYUV8888:
+		return GL_TEXTURE_EXTERNAL_OES;
+	default:
+		return GL_TEXTURE_2D;
+	}
+}
+
+/* Formats the GL driver cannot import as EGLImage: they are only scanned
+ * out by the display hardware, so no gl_buffer_state is created. */
+static bool
+gbm_buffer_is_scanout_only(struct gbm_buffer *gbm_buf)
+{
+	unsigned int secure_status = 0;
+
+	gbm_perform(GBM_PERFORM_GET_SECURE_BUFFER_STATUS, gbm_buf->bo,
+		    &secure_status);
+
+	return gbm_buf->format == GBM_FORMAT_YCbCr_420_TP10_UBWC ||
+	       gbm_buf->format == GBM_FORMAT_P010 ||
+	       (gbm_buf->format == GBM_FORMAT_NV12 && secure_status);
+}
+
+static struct gl_buffer_state *
+import_gbm_buffer(struct gl_renderer *gr, struct gbm_buffer *gbm_buf)
+{
+	struct gl_buffer_state *gb;
+	EGLImageKHR egl_image;
+	EGLint attribs[32];
+	int atti = 0;
+	int i;
+	const GLint swizzles[] = { GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+	GLenum target;
+
+	/* This requires the Mesa commit in
+	 * Mesa 10.3 (08264e5dad4df448e7718e782ad9077902089a07) or
+	 * Mesa 10.2.7 (55d28925e6109a4afd61f109e845a8a51bd17652).
+	 * Otherwise Mesa closes the fd behind our back and re-importing
+	 * will fail.
+	 */
+	attribs[atti++] = EGL_WIDTH;
+	attribs[atti++] = gbm_buf->width;
+	attribs[atti++] = EGL_HEIGHT;
+	attribs[atti++] = gbm_buf->height;
+	attribs[atti++] = EGL_LINUX_DRM_FOURCC_EXT;
+	attribs[atti++] = gbm_buf->format;
+
+	/* Only the first plane carries a real fd. The remaining planes are
+	 * handled by the GPU driver (UBWC); they only need valid values. */
+	for (i = 0; i < gbm_buf->num_planes && i < 4; i++) {
+		static const EGLint plane_attribs[4][3] = {
+			{ EGL_DMA_BUF_PLANE0_FD_EXT,
+			  EGL_DMA_BUF_PLANE0_OFFSET_EXT,
+			  EGL_DMA_BUF_PLANE0_PITCH_EXT },
+			{ EGL_DMA_BUF_PLANE1_FD_EXT,
+			  EGL_DMA_BUF_PLANE1_OFFSET_EXT,
+			  EGL_DMA_BUF_PLANE1_PITCH_EXT },
+			{ EGL_DMA_BUF_PLANE2_FD_EXT,
+			  EGL_DMA_BUF_PLANE2_OFFSET_EXT,
+			  EGL_DMA_BUF_PLANE2_PITCH_EXT },
+			{ EGL_DMA_BUF_PLANE3_FD_EXT,
+			  EGL_DMA_BUF_PLANE3_OFFSET_EXT,
+			  EGL_DMA_BUF_PLANE3_PITCH_EXT },
+		};
+
+		attribs[atti++] = plane_attribs[i][0];
+		attribs[atti++] = i == 0 ? gbm_buf->fd : -1;
+		attribs[atti++] = plane_attribs[i][1];
+		attribs[atti++] = gbm_buf->offset[i];
+		attribs[atti++] = plane_attribs[i][2];
+		attribs[atti++] = gbm_buf->stride[i];
+	}
+	attribs[atti++] = EGL_NONE;
+
+	egl_image = gr->create_image(gr->egl_display, EGL_NO_CONTEXT,
+				     EGL_LINUX_DMA_BUF_EXT, NULL, attribs);
+	if (egl_image == EGL_NO_IMAGE_KHR) {
+		weston_log("%s: EGLImage creation failed: WxH(%ux%u) fmt(0x%x) planes(%d) fd(%d)\n",
+			   __func__, gbm_buf->width, gbm_buf->height,
+			   gbm_buf->format, gbm_buf->num_planes, gbm_buf->fd);
+		return NULL;
+	}
+
+	gb = zalloc(sizeof(*gb));
+	if (!gb) {
+		gr->destroy_image(gr->egl_display, egl_image);
+		return NULL;
+	}
+
+	gb->gr = gr;
+	pixman_region32_init(&gb->texture_damage);
+	wl_list_init(&gb->destroy_listener.link);
+
+	gb->num_images = 1;
+	gb->images[0] = egl_image;
+	weston_reset_color_representation(&gb->egl_image_import_color_rep);
+
+	/* The driver defines its own swizzles internally in the case of a
+	 * successful dma-buf import so just set default values. */
+	ARRAY_COPY(gb->texture_format[0].swizzles.array, swizzles);
+
+	target = choose_texture_gbm_buf_target(gbm_buf);
+	gb->shader_variant = target == GL_TEXTURE_2D ?
+			     SHADER_VARIANT_RGBA : SHADER_VARIANT_EXTERNAL;
+
+	return gb;
+}
+
+static bool
+gl_renderer_import_gbm_buffer(struct weston_compositor *ec,
+			      struct gbm_buffer *gbm_buf)
+{
+	struct gl_renderer *gr = get_renderer(ec);
+	struct gbm_device *gbm = gr->allocator ? gr->allocator->gbm_device : NULL;
+	struct gbm_buf_info buf_info;
+	generic_buf_layout_t buf_lyt;
+	struct gl_buffer_state *gb;
+	uint32_t j = 0;
+
+	if (!gbm)
+		return false;
+
+	buf_info.fd = gbm_buf->fd;
+	buf_info.metadata_fd = gbm_buf->metadata_fd;
+	buf_info.height = gbm_buf->height;
+	buf_info.width = gbm_buf->width;
+	buf_info.format = gbm_buf->format;
+
+	/* Importing the BO creates the entry for this buffer in the GBM
+	 * handle table; the plane layout is queried from it. */
+	gbm_buf->bo = gbm_bo_import(gbm, GBM_BO_IMPORT_GBM_BUF_TYPE,
+				    &buf_info, GBM_BO_USE_RENDERING);
+	if (!gbm_buf->bo) {
+		weston_log("%s: gbm_bo_import failed\n", __func__);
+		return false;
+	}
+
+	if (gbm_perform(GBM_PERFORM_GET_PLANE_INFO, gbm_buf->bo,
+			&buf_lyt) == GBM_ERROR_NONE) {
+		gbm_buf->num_planes = buf_lyt.num_planes;
+		for (; j < buf_lyt.num_planes; j++) {
+			gbm_buf->offset[j] = buf_lyt.planes[j].offset;
+			gbm_buf->stride[j] = buf_lyt.planes[j].v_increment;
+		}
+	} else {
+		weston_log("%s: GBM_PERFORM_GET_PLANE_INFO failed\n", __func__);
+	}
+
+	for (; j < MAX_NUM_PLANES; j++) {
+		gbm_buf->offset[j] = 0;
+		gbm_buf->stride[j] = 0;
+	}
+
+	if (gbm_buffer_is_scanout_only(gbm_buf))
+		return true;
+
+	gb = import_gbm_buffer(gr, gbm_buf);
+	if (!gb)
+		return false;
+
+	gbm_buffer_backend_set_user_data(gbm_buf, gb,
+					 gl_renderer_destroy_gbm_buffer);
+
+	return true;
+}
+
+static void
 gl_renderer_attach_buffer(struct weston_surface *surface,
 			  struct weston_buffer *buffer)
 {
@@ -4054,6 +4242,11 @@ gl_renderer_attach(struct weston_paint_node *pnode)
 	case WESTON_BUFFER_RENDERER_OPAQUE:
 		gl_renderer_attach_buffer(es, buffer);
 		break;
+	case WESTON_BUFFER_GBM:
+		/* Scanout-only formats have no renderer state. */
+		if (buffer->renderer_private)
+			gl_renderer_attach_buffer(es, buffer);
+		break;
 	case WESTON_BUFFER_SOLID:
 		break;
 	default:
@@ -4082,6 +4275,21 @@ gl_renderer_buffer_init(struct weston_compositor *etc,
 			struct weston_buffer *buffer)
 {
 	struct gl_buffer_state *gb;
+
+	if (buffer->type == WESTON_BUFFER_GBM) {
+		/* Same hand-over as for dmabuf below. Scanout-only gbm
+		 * buffers have no gl_buffer_state. */
+		gb = gbm_buffer_backend_get_user_data(buffer->gbm_buffer);
+		if (!gb)
+			return;
+
+		gbm_buffer_backend_set_user_data(buffer->gbm_buffer,
+						 NULL, NULL);
+		buffer->renderer_private = gb;
+		gb->destroy_listener.notify = handle_buffer_destroy;
+		wl_signal_add(&buffer->destroy_signal, &gb->destroy_listener);
+		return;
+	}
 
 	if (buffer->type != WESTON_BUFFER_DMABUF ||
 	   (buffer->type == WESTON_BUFFER_DMABUF && buffer->direct_display))
@@ -4932,6 +5140,7 @@ gl_renderer_display_create(struct weston_compositor *ec,
 	if (egl_display_has(gr, EXTENSION_EXT_IMAGE_DMA_BUF_IMPORT) &&
 	    gl_extensions_has(gr, EXTENSION_OES_EGL_IMAGE)) {
 		gr->base.import_dmabuf = gl_renderer_import_dmabuf;
+		gr->base.import_gbm_buffer = gl_renderer_import_gbm_buffer;
 		gr->base.get_supported_dmabuf_formats = gl_renderer_get_supported_dmabuf_formats;
 		gr->base.create_renderbuffer_dmabuf = gl_renderer_create_renderbuffer_dmabuf;
 		ret = populate_supported_dmabuf_formats(ec, &gr->supported_dmabuf_formats);

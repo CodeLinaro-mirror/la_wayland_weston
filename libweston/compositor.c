@@ -67,6 +67,7 @@
 #include <libweston/weston-log.h>
 #include "linux-dmabuf.h"
 #include "gbm-buffer-backend.h"
+#include "gbm-buffer-backend-server-protocol.h"
 #include "linux-dmabuf-unstable-v1-server-protocol.h"
 #include "viewporter-server-protocol.h"
 #include "presentation-time-server-protocol.h"
@@ -2827,6 +2828,9 @@ weston_buffer_destroy_handler(struct wl_listener *listener, void *data)
 	case WESTON_BUFFER_RENDERER_OPAQUE:
 		buffer->legacy_buffer = NULL;
 		break;
+	case WESTON_BUFFER_GBM:
+		buffer->gbm_buffer = NULL;
+		break;
 	}
 
 	if (buffer->busy_count + buffer->passive_count > 0)
@@ -2843,6 +2847,7 @@ weston_buffer_from_resource(struct weston_compositor *ec,
 	struct weston_buffer *buffer;
 	struct wl_shm_buffer *shm;
 	struct linux_dmabuf_buffer *dmabuf;
+	struct gbm_buffer *gbm_buf;
 	struct wl_listener *listener;
 	struct weston_solid_buffer_values *solid;
 
@@ -2890,6 +2895,23 @@ weston_buffer_from_resource(struct weston_compositor *ec,
 		assert(buffer->pixel_format && !buffer->pixel_format->hide_from_clients);
 		buffer->format_modifier = dmabuf->attributes.modifier;
 		if (dmabuf->attributes.flags & ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT)
+			buffer->buffer_origin = ORIGIN_BOTTOM_LEFT;
+		else
+			buffer->buffer_origin = ORIGIN_TOP_LEFT;
+	} else if ((gbm_buf = gbm_buffer_get(buffer->resource))) {
+		buffer->type = WESTON_BUFFER_GBM;
+		buffer->gbm_buffer = gbm_buf;
+		buffer->width = gbm_buf->width;
+		buffer->height = gbm_buf->height;
+		/* Qualcomm-specific GBM formats (UBWC, TP10, ...) are not in the
+		 * pixel format table: treat them as ABGR8888, the format only
+		 * has to be something we can reason about. */
+		buffer->pixel_format = pixel_format_get_info(gbm_buf->format);
+		if (!buffer->pixel_format)
+			buffer->pixel_format =
+				pixel_format_get_info(DRM_FORMAT_ABGR8888);
+		buffer->format_modifier = DRM_FORMAT_MOD_INVALID;
+		if (gbm_buf->flags & GBM_BUFFER_PARAMS_FLAGS_Y_INVERT)
 			buffer->buffer_origin = ORIGIN_BOTTOM_LEFT;
 		else
 			buffer->buffer_origin = ORIGIN_TOP_LEFT;
@@ -9515,6 +9537,9 @@ debug_scene_view_print_buffer(FILE *fp, struct weston_view *view)
 		fprintf(fp, "\t\t\t[R %f, G %f, B %f, A %f]\n",
 			buffer->solid.r, buffer->solid.g, buffer->solid.b,
 			buffer->solid.a);
+		break;
+	case WESTON_BUFFER_GBM:
+		fprintf(fp, "\t\tGBM buffer\n");
 		break;
 	case WESTON_BUFFER_RENDERER_OPAQUE:
 		fprintf(fp, "\t\tEGL buffer:\n");

@@ -1575,12 +1575,14 @@ struct weston_buffer {
 		WESTON_BUFFER_DMABUF,
 		WESTON_BUFFER_RENDERER_OPAQUE,
 		WESTON_BUFFER_SOLID,
+		WESTON_BUFFER_GBM,
 	} type;
 
 	union {
 		struct wl_shm_buffer *shm_buffer;
 		void *dmabuf;
 		void *legacy_buffer;
+		struct gbm_buffer *gbm_buffer;
 		struct weston_solid_buffer_values solid;
 	};
 
