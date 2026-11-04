@@ -49,7 +49,8 @@ class SdmDisplayBufferAllocator : public BufferAllocator {
  public:
   SdmDisplayBufferAllocator(bool use_pixman);
   ~SdmDisplayBufferAllocator() {
-    gbm_device_destroy(gbm_);
+    if (gbm_)
+      gbm_device_destroy(gbm_);
     gbm_ = NULL;
   };
 
