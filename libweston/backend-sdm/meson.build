@@ -38,27 +38,34 @@ srcs_drm = [
 	screen_capture_server_protocol_h,
 ]
 
+config_h.set('BUILD_SDM_COMPOSITOR', '1')
+
 deps_drm = [
+	dep_libm,
 	dep_libdl,
+	dep_libshared,
 	dep_libweston_private,
 	dep_session_helper,
 	dep_libdrm,
-	dep_libgputonemapper,
 	dep_libinput_backend,
+	dep_libsdmcore,
+	dep_libsdmutils,
+	dep_libsdmdal,
+	dep_libdrmutils,
+	dep_libqservice,
+	dep_libcutils,
+	dep_log,
 	dependency('libudev', version: '>= 136'),
 ]
 
+if dep_libgputonemapper.found()
+	deps_drm += dep_libgputonemapper
+endif
+
 if get_option('renderer-gl')
-	dep_gbm = dependency('gbm', required: false)
 	if not dep_gbm.found()
 		error('sdm-backend with GL renderer requires gbm which was not found. Or, you can use \'-Drenderer-gl=false\'.')
 	endif
-	if dep_gbm.version().version_compare('>= 17.1')
-		config_h.set('HAVE_GBM_MODIFIERS', '1')
-	endif
-	#if dep_gbm.version().version_compare('>= 17.2')
-		#config_h.set('HAVE_GBM_FD_IMPORT', '1')
-	#endif
 	deps_drm += dep_gbm
 	srcs_drm += 'sdm-gbm.c'
 	config_h.set('BUILD_DRM_GBM', '1')
@@ -73,12 +80,10 @@ plugin_drm = shared_library(
 	srcs_drm,
 	include_directories: common_inc,
 	c_args : ['-Wall'],
-	cpp_args : ['-Wall'],
+	cpp_args : ['-Wall', '-std=c++17'],
 	dependencies: deps_drm,
 	name_prefix: '',
 	install: true,
 	install_dir: dir_module_libweston
 )
 env_modmap += 'sdm-backend.so=@0@;'.format(plugin_drm.full_path())
-
-install_headers(backend_drm_h, subdir: dir_include_libweston_install)

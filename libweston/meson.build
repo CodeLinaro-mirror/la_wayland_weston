@@ -194,7 +194,7 @@ pkgconfig.generate(
 	install_dir: dir_data_pc
 )
 
-if get_option('backend-drm')
+if get_option('backend-drm') or get_option('backend-sdm')
 	dep_libseat = dependency('libseat', version: '>= 0.4')
 	srcs_session_helper = [
 		'launcher-libseat.c',
@@ -261,6 +261,7 @@ subdir('color-lcms')
 subdir('renderer-gl')
 subdir('renderer-vulkan')
 subdir('backend-drm')
+subdir('backend-sdm')
 subdir('backend-headless')
 subdir('backend-pipewire')
 subdir('backend-rdp')
