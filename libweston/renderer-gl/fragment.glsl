@@ -271,19 +271,19 @@ struct gabcd_t {
 };
 
 gabcd_t
-unpack_params(const parametric_curve_t par, compile_const int chan)
+unpack_params(const parametric_curve_t curve_par, compile_const int chan)
 {
 	/*
 	 * For each color channel we have MAX_CURVE_PARAMS parameters.
 	 * The parameters for the three curves are stored in RGB order.
 	 */
 	return gabcd_t(
-		par.params[0 + chan * MAX_CURVE_PARAMS],
-		par.params[1 + chan * MAX_CURVE_PARAMS],
-		par.params[2 + chan * MAX_CURVE_PARAMS],
-		par.params[3 + chan * MAX_CURVE_PARAMS],
-		par.params[4 + chan * MAX_CURVE_PARAMS],
-		par.clamped_input
+		curve_par.params[0 + chan * MAX_CURVE_PARAMS],
+		curve_par.params[1 + chan * MAX_CURVE_PARAMS],
+		curve_par.params[2 + chan * MAX_CURVE_PARAMS],
+		curve_par.params[3 + chan * MAX_CURVE_PARAMS],
+		curve_par.params[4 + chan * MAX_CURVE_PARAMS],
+		curve_par.clamped_input
 	);
 }
 
@@ -303,11 +303,11 @@ linpow(const gabcd_t p, float x)
 }
 
 vec3
-sample_linpow_vec3(const parametric_curve_t par, vec3 color)
+sample_linpow_vec3(const parametric_curve_t curve_par, vec3 color)
 {
-	return vec3(linpow(unpack_params(par, 0), color.r),
-		    linpow(unpack_params(par, 1), color.g),
-		    linpow(unpack_params(par, 2), color.b));
+	return vec3(linpow(unpack_params(curve_par, 0), color.r),
+		    linpow(unpack_params(curve_par, 1), color.g),
+		    linpow(unpack_params(curve_par, 2), color.b));
 }
 
 float
@@ -326,11 +326,11 @@ powlin(const gabcd_t p, float x)
 }
 
 vec3
-sample_powlin_vec3(const parametric_curve_t par, vec3 color)
+sample_powlin_vec3(const parametric_curve_t curve_par, vec3 color)
 {
-	return vec3(powlin(unpack_params(par, 0), color.r),
-		    powlin(unpack_params(par, 1), color.g),
-		    powlin(unpack_params(par, 2), color.b));
+	return vec3(powlin(unpack_params(curve_par, 0), color.r),
+		    powlin(unpack_params(curve_par, 1), color.g),
+		    powlin(unpack_params(curve_par, 2), color.b));
 }
 
 float
@@ -392,7 +392,7 @@ sample_perceptual_quantizer_vec3(compile_const bool inverse, vec3 color)
 vec3
 color_curve(compile_const int curve_type,
 	    const lut_2d_t lut,
-	    const parametric_curve_t par,
+	    const parametric_curve_t curve_par,
 	    vec3 color)
 {
 	if (curve_type == SHADER_COLOR_CURVE_IDENTITY) {
@@ -400,9 +400,9 @@ color_curve(compile_const int curve_type,
 	} else if (curve_type == SHADER_COLOR_CURVE_LUT_3x1D) {
 		return sample_lut_3x1d(lut, color);
 	} else if (curve_type == SHADER_COLOR_CURVE_LINPOW) {
-		return sample_linpow_vec3(par, color);
+		return sample_linpow_vec3(curve_par, color);
 	} else if (curve_type == SHADER_COLOR_CURVE_POWLIN) {
-		return sample_powlin_vec3(par, color);
+		return sample_powlin_vec3(curve_par, color);
 	} else if (curve_type == SHADER_COLOR_CURVE_PQ) {
 		return sample_perceptual_quantizer_vec3(false, /* not inverse */
 							color);
