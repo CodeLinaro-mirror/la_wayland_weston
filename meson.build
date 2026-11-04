@@ -32,6 +32,7 @@ dir_bin = dir_prefix / get_option('bindir')
 dir_data = dir_prefix / get_option('datadir')
 dir_include_libweston = 'libweston-@0@'.format(libweston_major)
 dir_include_libweston_install = dir_include_libweston / 'libweston'
+dir_include_libweston_private_install = dir_include_libweston / 'libweston-private'
 dir_lib = dir_prefix /get_option('libdir')
 dir_libexec = dir_prefix / get_option('libexecdir')
 dir_module_weston = dir_lib / 'weston'
@@ -141,7 +142,7 @@ config_h.set_quoted('LIBWESTON_MODULEDIR', dir_module_libweston)
 
 backend_default = get_option('backend-default')
 if backend_default == 'auto'
-	foreach b : [ 'headless', 'x11', 'wayland', 'drm' ]
+	foreach b : [ 'headless', 'x11', 'wayland', 'drm', 'sdm' ]
 		if get_option('backend-' + b)
 			backend_default = b
 		endif
@@ -170,6 +171,19 @@ dep_libdl = cc.find_library('dl')
 dep_libdrm = dependency('libdrm', version: '>= 2.4.108')
 dep_libdrm_headers = dep_libdrm.partial_dependency(compile_args: true)
 dep_threads = dependency('threads')
+dep_libcutils = cc.find_library('cutils')
+dep_log = cc.find_library('liblog', required : true)
+if get_option('backend-sdm')
+	dep_libsdmcore = cc.find_library('sdmcore')
+	dep_libsdmutils = cc.find_library('sdmutils')
+	dep_libsdmdal = cc.find_library('sdmdal')
+	dep_libdrmutils = cc.find_library('drmutils')
+	dep_libqservice = cc.find_library('qservice')
+	dep_libgputonemapper = cc.find_library('libgpu_tonemapper', required: false)
+	if dep_libgputonemapper.found()
+		config_h.set('HAS_HDR_SUPPORT', '1')
+	endif
+endif
 
 dep_lcms2 = dependency('lcms2', version: '>= 2.9', required: false)
 if dep_lcms2.found()

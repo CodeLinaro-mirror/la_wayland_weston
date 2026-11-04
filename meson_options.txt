@@ -3,6 +3,18 @@
 # It is hardcoded to cairo-image for now.
 
 option(
+	'backend-sdm',
+	type: 'boolean',
+	value: true,
+	description: 'Weston backend with MSM SDM compositor'
+)
+option(
+	'disable-power-key',
+	type: 'boolean',
+	value: false,
+	description: 'Weston backend: disable power key handling'
+)
+option(
 	'backend-drm',
 	type: 'boolean',
 	value: true,
@@ -59,7 +71,7 @@ option(
 option(
 	'backend-default',
 	type: 'combo',
-	choices: [ 'auto', 'drm', 'wayland', 'x11', 'headless', 'rdp' ],
+	choices: [ 'auto', 'drm', 'wayland', 'x11', 'headless', 'rdp', 'sdm' ],
 	value: 'drm',
 	description: 'Default backend when no parent display server detected'
 )
@@ -232,4 +244,10 @@ option(
 	type : 'boolean',
 	value : false,
 	description : 'Enable performance analysis with Perfetto.'
+)
+option(
+	'qcom-bsp',
+	type: 'boolean',
+	value: true,
+	description: 'DRM: run qcom bsp related flow'
 )
