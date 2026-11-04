@@ -48,17 +48,18 @@ enum {
        SUCCESS
 };
 
-CoreInterface *core_intf_ = NULL;
-SdmDisplayBufferAllocator *buffer_allocator_;
-SdmDisplayBufferSyncHandler buffer_sync_handler_;
-SdmDisplaySocketHandler socket_handler_;
-HWDisplayInterfaceInfo hw_disp_info_;
+/* file-local: exported globals clash with libgbm's own buffer_allocator_ via ELF interposition */
+static CoreInterface *core_intf_ = NULL;
+static SdmDisplayBufferAllocator *buffer_allocator_;
+static SdmDisplayBufferSyncHandler buffer_sync_handler_;
+static SdmDisplaySocketHandler socket_handler_;
+static HWDisplayInterfaceInfo hw_disp_info_;
 
-CreatedDisplaysInfo displays_;
+static CreatedDisplaysInfo displays_;
 
-HWDisplaysInfo hw_displays_info_ = {};
+static HWDisplaysInfo hw_displays_info_ = {};
 // ordered by output id
-SdmDisplaysInfo sdm_displays_info_ = {};
+static SdmDisplaysInfo sdm_displays_info_ = {};
 
 static QDCMSession *qdcmsession_ = nullptr;
 
