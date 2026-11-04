@@ -1703,6 +1703,12 @@ drm_backend_create(struct weston_compositor *compositor,
 		goto err_udev;
 	}
 
+	/* SDM drives the display through its own DRM fd (DRMMaster). With
+	 * libseat the compositor's fd is made DRM master when the seat is
+	 * enabled, which leaves the SDM fd without master and its atomic
+	 * commits fail with EACCES. Give master up here. */
+	drmDropMaster(b->drm.fd);
+
 	if (init_kms_caps(b) < 0)
 		goto err_udev_dev;
 
