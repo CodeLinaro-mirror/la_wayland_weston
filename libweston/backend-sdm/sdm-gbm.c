@@ -50,68 +50,53 @@
 #include "linux-dmabuf.h"
 #include "linux-explicit-synchronization.h"
 
-struct gl_renderer_interface *gl_renderer;
-
 static struct gbm_device *
 create_gbm_device(int fd)
 {
-	struct gbm_device *gbm;
-
-	gl_renderer = weston_load_module("gl-renderer.so",
-					 "gl_renderer_interface");
-	if (!gl_renderer)
-		return NULL;
-
-	gbm = gbm_create_device(fd);
-
-	return gbm;
+	return gbm_create_device(fd);
 }
 
 /* When initializing EGL, if the preferred buffer format isn't available
  * we may be able to substitute an ARGB format for an XRGB one.
  *
- * This returns 0 if substitution isn't possible, but 0 might be a
- * legitimate format for other EGL platforms, so the caller is
- * responsible for checking for 0 before calling gl_renderer->create().
+ * This returns NULL if substitution isn't possible. The caller is responsible
+ * for checking for NULL before calling the GL renderer.
  *
  * This works around https://bugs.freedesktop.org/show_bug.cgi?id=89689
  * but it's entirely possible we'll see this again on other implementations.
  */
-static uint32_t
-fallback_format_for(uint32_t format)
+static const struct pixel_format_info *
+fallback_format_for(const struct pixel_format_info *format)
 {
-	const struct pixel_format_info *pf;
-
-	pf = pixel_format_get_info_by_opaque_substitute(format);
-	if (!pf)
-		return 0;
-
-	return pf->format;
+	return pixel_format_get_info_by_opaque_substitute(format->format);
 }
 
 static int
 drm_backend_create_gl_renderer(struct drm_backend *b)
 {
-	uint32_t format[3] = {
-		b->gbm_format,
-		fallback_format_for(b->gbm_format),
-		0,
+	const struct pixel_format_info *format[3] = {
+		pixel_format_get_info(b->gbm_format),
+		NULL,
+		NULL,
 	};
 	struct gl_renderer_display_options options = {
 		.egl_platform = EGL_PLATFORM_GBM_KHR,
 		.egl_native_display = b->gbm,
 		.egl_surface_type = EGL_WINDOW_BIT,
-		.drm_formats = format,
-		.drm_formats_count = 2,
+		.formats = format,
+		.formats_count = 1,
 	};
 
-	if (format[1])
-		options.drm_formats_count = 3;
-
-	if (gl_renderer->display_create(b->compositor, &options) < 0)
+	if (!format[0])
 		return -1;
 
-	return 0;
+	format[1] = fallback_format_for(format[0]);
+	if (format[1])
+		options.formats_count = 2;
+
+	return weston_compositor_init_renderer(b->compositor,
+					       WESTON_RENDERER_GL,
+					       &options.base);
 }
 
 int
@@ -154,14 +139,22 @@ create_gbm_surface(struct gbm_device *gbm, struct drm_output *output)
 int
 drm_output_init_egl(struct drm_output *output, struct drm_backend *b)
 {
-	uint32_t format[2] = {
-		output->gbm_format,
-		fallback_format_for(output->gbm_format),
+	const struct weston_renderer *renderer = b->compositor->renderer;
+	const struct weston_mode *mode = output->base.current_mode;
+	const struct pixel_format_info *format[2] = {
+		pixel_format_get_info(output->gbm_format),
+		NULL,
 	};
 	struct gl_renderer_output_options options = {
-		.drm_formats = format,
-		.drm_formats_count = 1,
+		.formats = format,
+		.formats_count = 1,
+		.area = { 0, 0, mode->width, mode->height },
+		.fb_size = { mode->width, mode->height },
 	};
+
+	if (!format[0])
+		return -1;
+	format[1] = fallback_format_for(format[0]);
 
 	assert(output->gbm_surface == NULL);
 	create_gbm_surface(b->gbm, output);
@@ -170,11 +163,11 @@ drm_output_init_egl(struct drm_output *output, struct drm_backend *b)
 		return -1;
 	}
 
-	if (options.drm_formats[1])
-		options.drm_formats_count = 2;
+	if (format[1])
+		options.formats_count = 2;
 	options.window_for_legacy = (EGLNativeWindowType) output->gbm_surface;
 	options.window_for_platform = output->gbm_surface;
-	if (gl_renderer->output_window_create(&output->base, &options) < 0) {
+	if (renderer->gl->output_window_create(&output->base, &options) < 0) {
 		weston_log("failed to create gl renderer output state\n");
 		gbm_surface_destroy(output->gbm_surface);
 		output->gbm_surface = NULL;
@@ -187,7 +180,9 @@ drm_output_init_egl(struct drm_output *output, struct drm_backend *b)
 void
 drm_output_fini_egl(struct drm_output *output)
 {
-	gl_renderer->output_destroy(&output->base);
+	const struct weston_renderer *renderer = output->base.compositor->renderer;
+
+	renderer->gl->output_destroy(&output->base);
 	gbm_surface_destroy(output->gbm_surface);
 	output->gbm_surface = NULL;
 }
@@ -200,7 +195,7 @@ drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage)
 	struct drm_fb *ret;
 
 	output->base.compositor->renderer->repaint_output(&output->base,
-							  damage);
+							  damage, NULL);
 
 	bo = gbm_surface_lock_front_buffer(output->gbm_surface);
 	if (!bo) {
@@ -219,68 +214,4 @@ drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage)
 	ret->gbm_surface = output->gbm_surface;
 
 	return ret;
-}
-
-static void
-switch_to_gl_renderer(struct drm_backend *b)
-{
-	struct drm_output *output;
-	bool dmabuf_support_inited;
-	bool linux_explicit_sync_inited;
-
-	if (!b->use_pixman)
-		return;
-
-	dmabuf_support_inited = !!b->compositor->renderer->import_dmabuf;
-	linux_explicit_sync_inited =
-		b->compositor->capabilities & WESTON_CAP_EXPLICIT_SYNC;
-
-	weston_log("Switching to GL renderer\n");
-
-	b->gbm = create_gbm_device(b->drm.fd);
-	if (!b->gbm) {
-		weston_log("Failed to create gbm device. "
-			   "Aborting renderer switch\n");
-		return;
-	}
-
-	wl_list_for_each(output, &b->compositor->output_list, base.link)
-		pixman_renderer_output_destroy(&output->base);
-
-	b->compositor->renderer->destroy(b->compositor);
-
-	if (drm_backend_create_gl_renderer(b) < 0) {
-		gbm_device_destroy(b->gbm);
-		weston_log("Failed to create GL renderer. Quitting.\n");
-		/* FIXME: we need a function to shutdown cleanly */
-		assert(0);
-	}
-
-	wl_list_for_each(output, &b->compositor->output_list, base.link)
-		drm_output_init_egl(output, b);
-
-	b->use_pixman = 0;
-
-	if (!dmabuf_support_inited && b->compositor->renderer->import_dmabuf) {
-		if (linux_dmabuf_setup(b->compositor) < 0)
-			weston_log("Error: initializing dmabuf "
-				   "support failed.\n");
-	}
-
-	if (!linux_explicit_sync_inited &&
-	    (b->compositor->capabilities & WESTON_CAP_EXPLICIT_SYNC)) {
-		if (linux_explicit_synchronization_setup(b->compositor) < 0)
-			weston_log("Error: initializing explicit "
-				   " synchronization support failed.\n");
-	}
-}
-
-void
-renderer_switch_binding(struct weston_keyboard *keyboard,
-			const struct timespec *time, uint32_t key, void *data)
-{
-	struct drm_backend *b =
-		to_drm_backend(keyboard->seat->compositor);
-
-	switch_to_gl_renderer(b);
 }

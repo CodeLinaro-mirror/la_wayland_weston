@@ -104,11 +104,7 @@ init_kms_caps(struct drm_backend *b)
 	else
 		clk_id = CLOCK_REALTIME;
 
-	if (weston_compositor_set_presentation_clock(b->compositor, clk_id) < 0) {
-		weston_log("Error: failed to set presentation clock %d.\n",
-			   clk_id);
-		return -1;
-	}
+	b->base.supported_presentation_clocks = 1 << clk_id;
 
 	ret = drmGetCap(b->drm.fd, DRM_CAP_CURSOR_WIDTH, &cap);
 	if (ret == 0)

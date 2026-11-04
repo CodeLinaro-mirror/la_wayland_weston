@@ -1788,7 +1788,7 @@ void SdmDisplay::ComputeSrcDstRect(struct drm_output *output, struct weston_view
     pixman_region32_init(&dest_rect);
     pixman_region32_intersect(&dest_rect, &ev->transform.boundingbox, &output->base.region);
 
-    pixman_region32_translate(&dest_rect, -output->base.x, -output->base.y);
+    pixman_region32_translate(&dest_rect, -(int)output->base.pos.c.x, -(int)output->base.pos.c.y);
 
     pixman_box32_t *box, tbox = {0};
     box = pixman_region32_extents(&dest_rect);
@@ -1887,7 +1887,7 @@ int SdmDisplay::GetVisibleRegion(struct drm_output *output, struct weston_view *
     pixman_region32_copy(&temp, &ev->transform.boundingbox);
     pixman_region32_subtract(&temp, &temp, aboved_opaque);
     pixman_region32_intersect(&temp, &output->base.region, &temp);
-    pixman_region32_translate(&temp, -output->base.x, -output->base.y);
+    pixman_region32_translate(&temp, -(int)output->base.pos.c.x, -(int)output->base.pos.c.y);
 
     rectangles = pixman_region32_rectangles(&temp, &n);
     if (!n) {

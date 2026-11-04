@@ -65,7 +65,7 @@ screen_capture_destroy(struct wl_client *client,
 	screen_cap = wl_resource_get_user_data(resource);
 	if (screen_cap && screen_cap->bo) {
 		screen_capture_destroy_screen(client, resource);
-		b = (struct drm_backend *)screen_cap->compositor->backend;
+		b = to_drm_backend(screen_cap->compositor);
 		free(screen_cap);
 		b->screen_cap = NULL;
 	}
@@ -105,7 +105,7 @@ screen_capture_create_screen(struct wl_client *client,
 		return;
 	}
 
-	b = (struct drm_backend *)screen_cap->compositor->backend;
+	b = to_drm_backend(screen_cap->compositor);
 	b->screen_cap = screen_cap;
 
 	screen_cap->bo = gbm_bo_import(b->gbm, GBM_BO_IMPORT_GBM_BUF_TYPE,
@@ -143,7 +143,7 @@ screen_capture_destroy_screen(struct wl_client *client,
 	gbm_bo_destroy(screen_cap->bo);
 	screen_cap->bo = NULL;
 
-	b = (struct drm_backend *)screen_cap->compositor->backend;
+	b = to_drm_backend(screen_cap->compositor);
 	drm_backend_update_virtual(b);
 	screen_capture_send_destroyed(resource);
 
@@ -268,7 +268,7 @@ bind_screen_capture(struct wl_client *client,
 	struct weston_compositor *compositor = data;
 	struct wl_resource *resource = NULL;
 	struct screen_capture *sc = NULL;
-	struct drm_backend *b = (struct drm_backend *)compositor->backend;
+	struct drm_backend *b = to_drm_backend(compositor);
 
 	SC_PROTOCOL_LOG(SC_LOG_DBG,"bind_screen_capture::Invoked\n");
 	/* User needs to guarantee only one instance is running */

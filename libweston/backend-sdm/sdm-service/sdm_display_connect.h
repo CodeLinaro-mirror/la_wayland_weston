@@ -171,6 +171,9 @@ int Commit(uint32_t display_id, struct drm_output *output);
 */
 bool GetDisplayConfiguration(uint32_t display_id, struct DisplayConfigInfo *display_config);
 
+/*! @brief Check whether a display with this id has already been created. */
+bool IsDisplayCreated(uint32_t display_id);
+
 /*! @brief Method to Set display property for a display_id requested.
     @details Client shall use this method to display properties of requested
     display id.
@@ -277,6 +280,8 @@ int GetPanelBrightness(int display_id, float *brightness);
 int get_drm_master_fd(void);
 
 uint32_t GetDisplayCount(void);
+
+int GetConnectedDisplaysIds(int num_displays, uint32_t *connector_ids);
 
 int GetDisplayInfos(void);
 

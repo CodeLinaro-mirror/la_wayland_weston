@@ -39,7 +39,8 @@
 #include "sdm-internal.h"
 #include "shared/timespec-util.h"
 #include "shared/string-helpers.h"
-#include "pixman-renderer.h"
+#include "gbm-buffer-backend.h"
+#include "weston-qti-extn.h"
 #include "pixel-formats.h"
 #include "libinput-seat.h"
 #include "launcher-util.h"
@@ -93,9 +94,8 @@ static int sync_wait(int fd, int timeout)
 }
 
 static void
-vblank_handler(int display_id, int64_t timestamp, void *data)
+vblank_handler(unsigned int display_id, int64_t timestamp, struct drm_output *output)
 {
-	struct drm_output *output = (struct drm_output *) data;
 	uint64_t v = 1;
 
 	output->last_vblank.sec = timestamp / 1000000000LL;
@@ -105,7 +105,7 @@ vblank_handler(int display_id, int64_t timestamp, void *data)
 }
 
 static void
-hotplug_handler(int disp, bool connected, void *data)
+hotplug_handler(int disp, bool connected, struct drm_output *data)
 {
        weston_log("Hotplug connected = %d called\n", connected);
 }
@@ -140,21 +140,76 @@ on_vblank(int fd, uint32_t mask, void *data)
 		sec = output->last_vblank.sec;
 		drm_output_update_complete(output, flags, sec, usec);
 		if (output->first_cycle) {
-			weston_output_damage(output);
+			weston_output_damage(&output->base);
 		}
 	}
 	return 0;
+}
+
+/* weston_transformed_coord() and weston_transformed_rect() are gone from
+ * libweston since the paint node rework, but SDM still needs plain
+ * output-transform arithmetic on integer boxes. */
+static void
+sdm_transformed_coord(int width, int height, enum wl_output_transform transform,
+		      int32_t scale, float sx, float sy, float *bx, float *by)
+{
+	switch (transform) {
+	case WL_OUTPUT_TRANSFORM_NORMAL:
+	default:
+		*bx = sx;
+		*by = sy;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED:
+		*bx = width - sx;
+		*by = sy;
+		break;
+	case WL_OUTPUT_TRANSFORM_90:
+		*bx = sy;
+		*by = width - sx;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_90:
+		*bx = sy;
+		*by = sx;
+		break;
+	case WL_OUTPUT_TRANSFORM_180:
+		*bx = width - sx;
+		*by = height - sy;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_180:
+		*bx = sx;
+		*by = height - sy;
+		break;
+	case WL_OUTPUT_TRANSFORM_270:
+		*bx = height - sy;
+		*by = sx;
+		break;
+	case WL_OUTPUT_TRANSFORM_FLIPPED_270:
+		*bx = height - sy;
+		*by = width - sx;
+		break;
+	}
+
+	*bx *= scale;
+	*by *= scale;
 }
 
 void
 sdm_weston_transformed_rect(struct drm_output *output,
 				 pixman_box32_t *tbox, pixman_box32_t box)
 {
-	*tbox = weston_transformed_rect(output->base.width,
-					output->base.height,
-					output->base.transform,
-					output->base.current_scale,
-					box);
+	float x1, y1, x2, y2;
+
+	sdm_transformed_coord(output->base.width, output->base.height,
+			      output->base.transform, output->base.current_scale,
+			      box.x1, box.y1, &x1, &y1);
+	sdm_transformed_coord(output->base.width, output->base.height,
+			      output->base.transform, output->base.current_scale,
+			      box.x2, box.y2, &x2, &y2);
+
+	tbox->x1 = x1 <= x2 ? x1 : x2;
+	tbox->x2 = x1 <= x2 ? x2 : x1;
+	tbox->y1 = y1 <= y2 ? y1 : y2;
+	tbox->y2 = y1 <= y2 ? y2 : y1;
 }
 
 void
@@ -162,16 +217,20 @@ sdm_weston_global_transform_rect(struct weston_view *ev,
 				pixman_box32_t *box, float *x1, float *y1,
 				float *x2, float *y2)
 {
-	float sx1, sy1, sx2, sy2;
-	weston_view_from_global_float(ev, box->x1, box->y1, &sx1, &sy1);
-	weston_surface_to_buffer_float(ev->surface, sx1, sy1, &sx1, &sy1);
-	weston_view_from_global_float(ev, box->x2, box->y2, &sx2, &sy2);
-	weston_surface_to_buffer_float(ev->surface, sx2, sy2, &sx2, &sy2);
+	struct weston_coord_surface s1, s2;
+	struct weston_coord_buffer b1, b2;
 
-	*x1 = sx1;
-	*y1 = sy1;
-	*x2 = sx2;
-	*y2 = sy2;
+	s1 = weston_coord_global_to_surface(ev,
+			(struct weston_coord_global){ weston_coord(box->x1, box->y1) });
+	s2 = weston_coord_global_to_surface(ev,
+			(struct weston_coord_global){ weston_coord(box->x2, box->y2) });
+	b1 = weston_coord_surface_to_buffer(ev->surface, s1);
+	b2 = weston_coord_surface_to_buffer(ev->surface, s2);
+
+	*x1 = b1.c.x;
+	*y1 = b1.c.y;
+	*x2 = b2.c.x;
+	*y2 = b2.c.y;
 }
 
 static int
@@ -295,41 +354,12 @@ drm_output_update_complete(struct drm_output *output, uint32_t flags,
 
 }
 
-static struct drm_fb *
-drm_output_render_pixman(struct drm_output *output,
-			 pixman_region32_t *damage)
-{
-	struct weston_compositor *ec = output->base.compositor;
-	struct drm_backend *b = to_drm_backend(ec);
-
-	output->current_image ^= 1;
-
-	pixman_renderer_output_set_buffer(&output->base,
-					  output->image[output->current_image]);
-	pixman_renderer_output_set_hw_extra_damage(&output->base,
-						   &output->previous_damage);
-
-	ec->renderer->repaint_output(&output->base, damage);
-
-	pixman_region32_copy(&output->previous_damage, damage);
-
-	return drm_fb_get_from_bo(output->dumb_bo[output->current_image],
-						b, true, BUFFER_PIXMAN_GBM);
-}
-
 static void
 drm_output_render(struct drm_output *output, pixman_region32_t *damage)
 {
-	struct weston_compositor *c = output->base.compositor;
-	struct drm_backend *b = to_drm_backend(c);
 	struct drm_fb *fb;
 
-	if (b->use_pixman) {
-		fb = drm_output_render_pixman(output, damage);
-	} else {
-		fb = drm_output_render_gl(output, damage);
-	}
-
+	fb = drm_output_render_gl(output, damage);
 	if (!fb) {
 		output->next_fb = NULL;
 		weston_log("ERROR: No repaint framebuffer, \
@@ -339,8 +369,6 @@ drm_output_render(struct drm_output *output, pixman_region32_t *damage)
 
 	output->next_fb = fb;
 	output->page_flip_pending = true;
-	pixman_region32_subtract(&c->primary_plane.damage,
-				 &c->primary_plane.damage, damage);
 }
 
 /* returns a value between 0-255 range, where higher is brighter */
@@ -368,7 +396,7 @@ drm_get_backlight(int disp_id)
 }
 
 /* values accepted are between 0-255 range */
-static int
+static void
 drm_set_backlight(struct weston_output *output_base, uint32_t value)
 {
 	int ret = 0;
@@ -377,12 +405,12 @@ drm_set_backlight(struct weston_output *output_base, uint32_t value)
 
 	if (!(0 <= value && value <= 255)) {
 		weston_log("%s: not in supported range, backlight = %d\n", __func__, value);
-		return -1;
+		return;
 	}
 
 	if (value == drm_get_backlight(disp_id)) {
 		weston_log("%s: already in same state, backlight = %d\n", __func__, value);
-		return 0;
+		return;
 	}
 
 	if (value == 0) {
@@ -393,20 +421,19 @@ drm_set_backlight(struct weston_output *output_base, uint32_t value)
 
 	if (ret) {
 		weston_log("%s: backlight setting failed error = %d\n", __func__, ret);
-		return ret;
+		return;
 	}
 	output_base->backlight_current = drm_get_backlight(disp_id);
 
 	weston_log("%s: backlight set to value: %d \n", __func__, value);
-	return ret;
+	return;
 }
 
 static int
-drm_output_repaint(struct weston_output *output_base,
-		   pixman_region32_t *damage,
-		   void *repaint_data)
+drm_output_repaint(struct weston_output *output_base)
 {
 	struct drm_output *output = to_drm_output(output_base);
+	pixman_region32_t damage;
 
 	if (output->disable_pending || output->destroy_pending)
 		return -1;
@@ -414,7 +441,10 @@ drm_output_repaint(struct weston_output *output_base,
 	if (output->next_fb)
 		return 0;
 
-	drm_output_render(output, damage);
+	pixman_region32_init(&damage);
+	weston_output_flush_damage_for_primary_plane(output_base, &damage);
+	drm_output_render(output, &damage);
+	pixman_region32_fini(&damage);
 	if (!output->next_fb) {
 		weston_log("error: framebuffer not created\n");
 		return -1;
@@ -444,11 +474,11 @@ drm_output_start_repaint_loop(struct weston_output *output_base)
  * a new pending_state structure to own any output state created by individual
  * output repaint functions until the repaint is flushed or cancelled.
  */
-static void *
-drm_repaint_begin(struct weston_compositor *compositor)
+static void
+drm_repaint_begin(struct weston_backend *backend)
 {
-	struct drm_backend *b = to_drm_backend(compositor);
-	struct drm_pending_state *ret = NULL;
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
+	struct weston_compositor *compositor = b->compositor;
 	struct weston_output *output = NULL;
 
 	wl_list_for_each(output, &compositor->output_list, link) {
@@ -465,13 +495,10 @@ drm_repaint_begin(struct weston_compositor *compositor)
 
 	if (weston_log_scope_is_enabled(b->debug)) {
 		char *dbg = weston_compositor_print_scene_graph(compositor);
-		drm_debug(b, "[repaint] Beginning repaint; pending_state %p\n",
-			  ret);
+		drm_debug(b, "[repaint] Beginning repaint\n");
 		drm_debug(b, "%s", dbg);
 		free(dbg);
 	}
-
-	return ret;
 }
 
 /**
@@ -483,10 +510,11 @@ drm_repaint_begin(struct weston_compositor *compositor)
  * the update completes (see drm_output_update_complete), the output
  * state will be freed.
  */
-static int
-drm_repaint_flush(struct weston_compositor *compositor, void *repaint_data)
+static void
+drm_repaint_flush(struct weston_backend *backend)
 {
-	struct drm_backend *b = to_drm_backend(compositor);
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
+	struct weston_compositor *compositor = b->compositor;
 	struct weston_output *output = NULL;
 	int ret = 0;
 
@@ -511,14 +539,16 @@ drm_repaint_flush(struct weston_compositor *compositor, void *repaint_data)
 
 		if (ret != 0) {
 			weston_log("Vsync failed disp(%d)\n", drm_output->display_id);
-			return -1;
+			weston_output_schedule_repaint_reset(output);
+			continue;
 		}
 
 		ret = Commit(drm_output->display_id, drm_output);
 
 		if (ret != 0) {
 			weston_log("%s : commit failed err = %d\n", __func__, ret);
-			return -2;
+			weston_output_schedule_repaint_reset(output);
+			continue;
 		}
 
 		if (is_virtual_output(drm_output->display_id)) {
@@ -531,8 +561,6 @@ drm_repaint_flush(struct weston_compositor *compositor, void *repaint_data)
 	}
 
 	b->repaint_data = NULL;
-
-	return 0;
 }
 
 /**
@@ -542,20 +570,15 @@ drm_repaint_flush(struct weston_compositor *compositor, void *repaint_data)
  * held across the repaint cycle should be discarded.
  */
 static void
-drm_repaint_cancel(struct weston_compositor *compositor, void *repaint_data)
+drm_repaint_cancel(struct weston_backend *backend)
 {
-	struct drm_backend *b = to_drm_backend(compositor);
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
 
 	if (b->repaint_data) {
 		free(b->repaint_data);
 		b->repaint_data = NULL;
 	}
 }
-
-static int
-drm_output_init_pixman(struct drm_output *output, struct drm_backend *b);
-static void
-drm_output_fini_pixman(struct drm_output *output);
 
 static int
 drm_output_switch_mode(struct weston_output *output_base, struct weston_mode *mode)
@@ -587,20 +610,11 @@ drm_output_switch_mode(struct weston_output *output_base, struct weston_mode *mo
 	 */
 	b->state_invalid = true;
 
-	if (b->use_pixman) {
-		drm_output_fini_pixman(output);
-		if (drm_output_init_pixman(output, b) < 0) {
-			weston_log("failed to init output pixman state with "
-				   "new mode\n");
-			return -1;
-		}
-	} else {
-		drm_output_fini_egl(output);
-		if (drm_output_init_egl(output, b) < 0) {
-			weston_log("failed to init output egl state with "
-				   "new mode");
-			return -1;
-		}
+	drm_output_fini_egl(output);
+	if (drm_output_init_egl(output, b) < 0) {
+		weston_log("failed to init output egl state with "
+			   "new mode");
+		return -1;
 	}
 
 	return 0;
@@ -614,17 +628,6 @@ create_gbm_device(int fd)
 	gbm = gbm_create_device(fd);
 
 	return gbm;
-}
-
-static int
-init_pixman(struct drm_backend *b)
-{
-	b->gbm = create_gbm_device(b->drm.fd);
-
-	if (!b->gbm)
-		return -1;
-
-	return pixman_renderer_init(b->compositor);
 }
 
 /**
@@ -650,7 +653,7 @@ drm_set_dpms(struct weston_output *output_base, enum dpms_enum level)
 
 	if (ret) {
 		weston_log("%s: SDM DPMS ON failed error = %d\n", __func__, ret);
-		return ret;
+		return;
 	}
 
 	output->dpms = level;
@@ -664,102 +667,6 @@ drm_set_dpms(struct weston_output *output_base, enum dpms_enum level)
 			virtual_vblank(output_base);
 		weston_output_schedule_repaint(output_base);
 		return;
-	}
-}
-
-static int
-drm_output_init_pixman(struct drm_output *output, struct drm_backend *b)
-{
-	int w = output->base.current_mode->width;
-	int h = output->base.current_mode->height;
-	uint32_t format = output->gbm_format;
-	uint32_t pixman_format;
-	unsigned int i;
-	const struct pixman_renderer_output_options options = {
-		.use_shadow = b->use_pixman_shadow,
-		.gbm_handle = b->gbm
-	};
-
-	switch (format) {
-		case GBM_FORMAT_ABGR8888:
-			pixman_format = PIXMAN_a8b8g8r8;
-			break;
-		case GBM_FORMAT_ARGB8888:
-			pixman_format = PIXMAN_a8r8g8b8;
-			break;
-		case GBM_FORMAT_XRGB8888:
-			pixman_format = PIXMAN_x8r8g8b8;
-			break;
-		case GBM_FORMAT_RGB565:
-			pixman_format = PIXMAN_r5g6b5;
-			break;
-		default:
-			weston_log("Unsupported pixman format 0x%x\n", format);
-			return -1;
-	}
-
-	/* FIXME error checking */
-	for (i = 0; i < ARRAY_LENGTH(output->dumb_bo); i++) {
-		output->dumb_bo[i] = gbm_bo_create(b->gbm, w, h, format, output->gbm_bo_flags);
-		if (!output->dumb_bo[i])
-			goto err;
-
-		// Use gbm buffer as pixman image
-		uint8_t *bo_mmap = NULL;
-		int ret = -1;
-		ret = gbm_perform(GBM_PERFORM_CPU_MAP_FOR_BO, output->dumb_bo[i], &bo_mmap);
-		if (ret != GBM_ERROR_NONE) {
-			weston_log("gbm bo map failed with ret = %d\n", ret);
-			goto err;
-		}
-
-		weston_log("gbm bo [%d] map = %p\n", i, bo_mmap);
-
-		output->image[i] =
-		pixman_image_create_bits(pixman_format, w, h,
-						 bo_mmap, gbm_bo_get_stride(output->dumb_bo[i]));
-		if (!output->image[i])
-			goto err;
-	}
-
-	if (pixman_renderer_output_create(&output->base, &options) < 0)
-		goto err;
-
-	weston_log("DRM: output %s %s shadow framebuffer.\n", output->base.name,
-		   b->use_pixman_shadow ? "uses" : "does not use");
-
-	pixman_region32_init_rect(&output->previous_damage,
-				  output->base.x, output->base.y, output->base.width, output->base.height);
-
-	return 0;
-
-err:
-	for (i = 0; i < ARRAY_LENGTH(output->dumb_bo); i++) {
-		if (output->image[i])
-			pixman_image_unref(output->image[i]);
-		if (output->dumb_bo[i])
-			gbm_bo_destroy(output->dumb_bo[i]);
-
-		output->image[i] = NULL;
-		output->dumb_bo[i] = NULL;
-	}
-
-	return -1;
-}
-
-static void
-drm_output_fini_pixman(struct drm_output *output)
-{
-	unsigned int i;
-
-	pixman_renderer_output_destroy(&output->base);
-	pixman_region32_fini(&output->previous_damage);
-
-	for (i = 0; i < ARRAY_LENGTH(output->dumb_bo); i++) {
-		pixman_image_unref(output->image[i]);
-		output->image[i] = NULL;
-		gbm_bo_destroy(output->dumb_bo[i]);
-		output->dumb_bo[i] = NULL;
 	}
 }
 
@@ -780,9 +687,8 @@ setup_output_seat_constraint(struct drm_backend *b,
 
 		pointer = weston_seat_get_pointer(&seat->base);
 		if (pointer)
-			weston_pointer_clamp(pointer,
-					     &pointer->x,
-					     &pointer->y);
+			pointer->pos = weston_pointer_clamp(pointer,
+							    pointer->pos);
 	}
 }
 
@@ -887,12 +793,7 @@ drm_output_enable(struct weston_output *base)
 		drm_output_pageflip_timer_create(output);
 	}
 
-	if (b->use_pixman) {
-		if (drm_output_init_pixman(output, b) < 0) {
-			weston_log("Failed to init output pixman state\n");
-			return -1;
-		}
-	} else if (drm_output_init_egl(output, b) < 0) {
+	if (drm_output_init_egl(output, b) < 0) {
 		weston_log("Failed to init output gl state\n");
 		return -1;
 	}
@@ -904,7 +805,6 @@ drm_output_enable(struct weston_output *base)
 	output->base.switch_mode = drm_output_switch_mode;
 	output->base.set_backlight = drm_set_backlight;
 	output->base.backlight_current = drm_get_backlight(output->display_id);
-	output->base.set_gamma = NULL;
 
 	if (drm_output_enable_vblank(output)) {
 		weston_log("Failed to create vblank event\n");
@@ -920,12 +820,8 @@ static void
 drm_output_deinit(struct weston_output *base)
 {
 	struct drm_output *output = to_drm_output(base);
-	struct drm_backend *b = to_drm_backend(base->compositor);
 
-	if (b->use_pixman)
-		drm_output_fini_pixman(output);
-	else
-		drm_output_fini_egl(output);
+	drm_output_fini_egl(output);
 }
 
 static void
@@ -1047,6 +943,7 @@ drm_head_create(struct drm_backend *backend, struct udev_device *drm_device, int
 
 	head->connector_id = display_id;
 	head->backend = backend;
+	head->base.backend = &backend->base;
 
 	weston_head_set_monitor_strings(&head->base, make, model, serial_number);
 	weston_head_set_non_desktop(&head->base, false);
@@ -1154,9 +1051,9 @@ drm_head_destroy(struct drm_head *head)
  * @returns The output, or NULL on failure.
  */
 static struct weston_output *
-drm_output_create(struct weston_compositor *compositor, const char *name)
+drm_output_create(struct weston_backend *backend, const char *name)
 {
-	struct drm_backend *b = to_drm_backend(compositor);
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
 	struct drm_output *output;
 
 	output = zalloc(sizeof *output);
@@ -1168,7 +1065,7 @@ drm_output_create(struct weston_compositor *compositor, const char *name)
 	output->gbm_bo_flags = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
 #endif
 
-	weston_output_init(&output->base, compositor, name);
+	weston_output_init(&output->base, b->compositor, name);
 
 	wl_list_init(&output->sdm_layer_list);
 	wl_list_init(&output->prev_sdm_layer_list);
@@ -1398,10 +1295,9 @@ udev_drm_event(int fd, uint32_t mask, void *data)
 }
 
 static void
-drm_destroy(struct weston_compositor *ec)
+sdm_shutdown(struct weston_backend *backend)
 {
-	struct drm_backend *b = to_drm_backend(ec);
-	struct weston_head *base, *next;
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
 
 	udev_input_destroy(&b->input);
 
@@ -1412,11 +1308,21 @@ drm_destroy(struct weston_compositor *ec)
 
 	weston_log_scope_destroy(b->debug);
 	b->debug = NULL;
-	weston_compositor_shutdown(ec);
+}
 
+void
+sdm_destroy(struct weston_backend *backend)
+{
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
+	struct weston_compositor *ec = b->compositor;
+	struct weston_head *base, *next;
 
-	wl_list_for_each_safe(base, next, &ec->head_list, compositor_link)
-		drm_head_destroy(to_drm_head(base));
+	wl_list_remove(&b->base.link);
+
+	wl_list_for_each_safe(base, next, &ec->head_list, compositor_link) {
+		if (base->backend == backend)
+			drm_head_destroy(to_drm_head(base));
+	}
 
 	DestroyCore();
 
@@ -1469,10 +1375,11 @@ session_notify(struct wl_listener *listener, void *data)
  * @param added Whether the device is being added (or removed)
  */
 static void
-drm_device_changed(struct weston_compositor *compositor,
+drm_device_changed(struct weston_backend *backend,
 		dev_t device, bool added)
 {
-	struct drm_backend *b = to_drm_backend(compositor);
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
+	struct weston_compositor *compositor = b->compositor;
 
 	if (b->drm.fd < 0 || b->drm.devnum != device ||
 	    compositor->session_active == added)
@@ -1707,9 +1614,7 @@ drm_backend_create(struct weston_compositor *compositor,
 	wl_array_init(&b->unused_crtcs);
 
 	b->compositor = compositor;
-	b->use_pixman = config->use_pixman;
 	b->pageflip_timeout = config->pageflip_timeout;
-	b->use_pixman_shadow = config->use_pixman_shadow;
 
 	b->debug = weston_compositor_add_log_scope(compositor,
 						   "drm-backend",
@@ -1717,7 +1622,9 @@ drm_backend_create(struct weston_compositor *compositor,
 						    NULL, NULL, NULL);
 	b->screen_cap = NULL;
 
-	compositor->backend = &b->base;
+	b->base.backend_type = WESTON_BACKEND_SDM;
+	wl_list_insert(&compositor->backend_list, &b->base.link);
+
 	int fd = open("/dev/kgsl-3d0", O_RDWR);
 	if (fd < 0) {
 		is_gpu_available = false;
@@ -1735,13 +1642,14 @@ drm_backend_create(struct weston_compositor *compositor,
 			goto err_compositor;
 	}
 
-	if (b->use_pixman || !is_gpu_available) {
-		b->use_pixman = true;
-		weston_log("Use Pixman Rendering - SDM backend\n");
+	if (config->renderer == WESTON_RENDERER_PIXMAN || !is_gpu_available) {
+		/* The pixman path was tied to the Weston 10 renderer API and
+		 * is not carried over to the Weston 15 port. */
+		weston_log("fatal: SDM backend needs the GL renderer\n");
+		goto err_compositor;
 	}
 
-	/* Check if we run drm-backend using weston-launch */
-	compositor->launcher = weston_launcher_connect(compositor, config->tty,
+	compositor->launcher = weston_launcher_connect(compositor,
 						       seat_id, true);
 	if (compositor->launcher == NULL) {
 		weston_log("fatal: drm backend should be run using "
@@ -1781,19 +1689,13 @@ drm_backend_create(struct weston_compositor *compositor,
 	if (init_kms_caps(b) < 0)
 		goto err_udev_dev;
 
-	if (b->use_pixman) {
-		if (init_pixman(b) < 0) {
-			weston_log("failed to initialize pixman renderer\n");
-			goto err_udev_dev;
-		}
-	} else {
-		if (init_egl(b) < 0) {
-			weston_log("failed to initialize egl\n");
-			goto err_udev_dev;
-		}
+	if (init_egl(b) < 0) {
+		weston_log("failed to initialize egl\n");
+		goto err_udev_dev;
 	}
 
-	b->base.destroy = drm_destroy;
+	b->base.shutdown = sdm_shutdown;
+	b->base.destroy = sdm_destroy;
 	b->base.repaint_begin = drm_repaint_begin;
 	b->base.repaint_flush = drm_repaint_flush;
 	b->base.repaint_cancel = drm_repaint_cancel;
@@ -1847,14 +1749,12 @@ drm_backend_create(struct weston_compositor *compositor,
 					    planes_binding, b);
 	weston_compositor_add_debug_binding(compositor, KEY_V,
 					    planes_binding, b);
-	weston_compositor_add_debug_binding(compositor, KEY_W,
-					    renderer_switch_binding, b);
 
 	/* begin SDM initialization */
-	int rc = CreateCore(b->use_pixman);
+	int rc = CreateCore(false);
 	if (rc != 0) {
 		weston_log("Creating SDM core failed");
-		return rc;
+		goto err_udev_input;
 	}
 
 	if (drm_backend_create_heads(b, drm_device) < 0) {
@@ -1923,7 +1823,7 @@ err_launcher:
 err_udev:
 	udev_unref(b->udev);
 err_compositor:
-	weston_compositor_shutdown(compositor);
+	wl_list_remove(&b->base.link);
 	free(b);
 	return NULL;
 }
@@ -1931,7 +1831,6 @@ err_compositor:
 static void
 config_init_to_defaults(struct weston_drm_backend_config *config)
 {
-	config->use_pixman_shadow = true;
 }
 
 WL_EXPORT int
@@ -1964,7 +1863,7 @@ void NotifyOnRefresh(struct drm_output *drm_output) {
 }
 
 void NotifyOnQdcmRefresh(struct drm_output *output) {
-	weston_output_damage(output);
+	weston_output_damage(&output->base);
 }
 
 void

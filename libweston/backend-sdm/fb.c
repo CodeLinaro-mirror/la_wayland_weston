@@ -76,7 +76,8 @@ drm_fb_destroy(struct drm_fb *fb)
 		drmModeRmFB(fb->fd, fb->fb_id);
 	if (fb->ion_fd > 0)
 		close(fb->ion_fd);
-	weston_buffer_reference(&fb->buffer_ref, NULL);
+	weston_buffer_reference(&fb->buffer_ref, NULL,
+				BUFFER_WILL_NOT_BE_ACCESSED);
 	weston_buffer_release_reference(&fb->buffer_release_ref, NULL);
 	free(fb);
 }
@@ -129,7 +130,7 @@ drm_fb_addfb(struct drm_backend *b, struct drm_fb *fb)
 
 	/* Legacy AddFB can't always infer the format from depth/bpp alone, so
 	 * check if our format is one of the lucky ones. */
-	if (!fb->format->depth || !fb->format->bpp)
+	if (!fb->format->addfb_legacy_depth || !fb->format->bpp)
 		return ret;
 
 	/* Cannot fall back to AddFB for multi-planar formats either. */
@@ -137,7 +138,7 @@ drm_fb_addfb(struct drm_backend *b, struct drm_fb *fb)
 		return ret;
 
 	ret = drmModeAddFB(fb->fd, fb->width, fb->height,
-			   fb->format->depth, fb->format->bpp,
+			   fb->format->addfb_legacy_depth, fb->format->bpp,
 			   fb->strides[0], fb->handles[0], &fb->fb_id);
 	return ret;
 }
@@ -165,7 +166,7 @@ drm_fb_create_dumb(struct drm_backend *b, int width, int height,
 		goto err_fb;
 	}
 
-	if (!fb->format->depth || !fb->format->bpp) {
+	if (!fb->format->addfb_legacy_depth || !fb->format->bpp) {
 		weston_log("format 0x%lx is not compatible with dumb buffers\n",
 			   (unsigned long) format);
 		goto err_fb;
@@ -263,7 +264,7 @@ drm_fb_get_from_dmabuf(struct linux_dmabuf_buffer *dmabuf,
 		.height = dmabuf->attributes.height,
 		.format = dmabuf->attributes.format,
 		.num_fds = dmabuf->attributes.n_planes,
-		.modifier = dmabuf->attributes.modifier[0],
+		.modifier = dmabuf->attributes.modifier,
 	};
 #endif /* HAVE_GBM_FD_IMPORT */
 
@@ -308,7 +309,7 @@ drm_fb_get_from_dmabuf(struct linux_dmabuf_buffer *dmabuf,
 
 	/* The legacy FD-import path does not allow us to supply modifiers,
 	 * multiple planes, or buffer offsets. */
-	if (dmabuf->attributes.modifier[0] != DRM_FORMAT_MOD_INVALID ||
+	if (dmabuf->attributes.modifier != DRM_FORMAT_MOD_INVALID ||
 	    dmabuf->attributes.n_planes > 1 ||
 	    dmabuf->attributes.offset[0] > 0) {
 #ifdef HAVE_GBM_FD_IMPORT
@@ -330,7 +331,7 @@ drm_fb_get_from_dmabuf(struct linux_dmabuf_buffer *dmabuf,
 
 	fb->width = dmabuf->attributes.width;
 	fb->height = dmabuf->attributes.height;
-	fb->modifier = dmabuf->attributes.modifier[0];
+	fb->modifier = dmabuf->attributes.modifier;
 	fb->size = 0;
 	fb->fd = backend->drm.fd;
 	fb->ion_fd = gbm_bo_get_fd(fb->bo);
@@ -537,7 +538,8 @@ drm_fb_set_buffer(struct drm_fb *fb, struct weston_buffer *buffer,
 		  struct weston_buffer_release *buffer_release)
 {
 	assert(fb->buffer_ref.buffer == NULL);
-	weston_buffer_reference(&fb->buffer_ref, buffer);
+	weston_buffer_reference(&fb->buffer_ref, buffer,
+				BUFFER_MAY_BE_ACCESSED);
 	weston_buffer_release_reference(&fb->buffer_release_ref,
 					buffer_release);
 }
@@ -579,11 +581,11 @@ drm_fb_unref(struct drm_fb *fb)
 
 #ifdef BUILD_DRM_GBM
 bool
-drm_can_scanout_dmabuf(struct weston_compositor *ec,
+drm_can_scanout_dmabuf(struct weston_backend *backend,
 		       struct linux_dmabuf_buffer *dmabuf)
 {
 	struct drm_fb *fb;
-	struct drm_backend *b = to_drm_backend(ec);
+	struct drm_backend *b = container_of(backend, struct drm_backend, base);
 	bool ret = false;
 
 	fb = drm_fb_get_from_dmabuf(dmabuf, b, true);
@@ -620,20 +622,22 @@ drm_fb_get_from_view(struct drm_output *output, struct weston_view *ev)
 	if (!buffer)
 		return NULL;
 
-	if (wl_shm_buffer_get(buffer->resource))
+	if (buffer->type == WESTON_BUFFER_SHM ||
+	    buffer->type == WESTON_BUFFER_SOLID)
 		return NULL;
 
 	/* GBM is used for dmabuf import as well as from client wl_buffer. */
 	if (!b->gbm)
 		return NULL;
 
-	dmabuf = linux_dmabuf_buffer_get(buffer->resource);
+	dmabuf = buffer->type == WESTON_BUFFER_DMABUF ? buffer->dmabuf : NULL;
 	if (dmabuf) {
 		//simple-dmabuf-egl will use this
 		fb = drm_fb_get_from_dmabuf(dmabuf, b, is_opaque);
 		if (!fb)
 			return NULL;
-	} else if (gbmbuf = gbm_buffer_get(buffer->resource)) {
+	} else if (buffer->type == WESTON_BUFFER_GBM) {
+		gbmbuf = buffer->gbm_buffer;
 		//gstreamer will use this for buffer sharing
 		struct gbm_buf_info gbmbuf_info = {
 			.fd = gbmbuf->fd,

@@ -65,9 +65,13 @@
 #include "shared/helpers.h"
 #include "libinput-seat.h"
 #include "backend.h"
+#include "backend-drm/drm-kms-enums.h"
 #include "libweston-internal.h"
 
+struct drm_output;
+
 #include "sdm-service/sdm_display_interface.h"
+#include "sdm-service/sdm_display_connect.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -118,27 +122,6 @@ struct drm_property_enum_info {
 	const char *name; /**< name as string (static, not freed) */
 	bool valid; /**< true if value is supported; ignore if false */
 	uint64_t value; /**< raw value */
-};
-
-enum wdrm_content_protection_state {
-	WDRM_CONTENT_PROTECTION_UNDESIRED = 0,
-	WDRM_CONTENT_PROTECTION_DESIRED,
-	WDRM_CONTENT_PROTECTION_ENABLED,
-	WDRM_CONTENT_PROTECTION__COUNT
-};
-
-enum wdrm_hdcp_content_type {
-	WDRM_HDCP_CONTENT_TYPE0 = 0,
-	WDRM_HDCP_CONTENT_TYPE1,
-	WDRM_HDCP_CONTENT_TYPE__COUNT
-};
-
-enum wdrm_dpms_state {
-	WDRM_DPMS_STATE_OFF = 0,
-	WDRM_DPMS_STATE_ON,
-	WDRM_DPMS_STATE_STANDBY, /* unused */
-	WDRM_DPMS_STATE_SUSPEND, /* unused */
-	WDRM_DPMS_STATE__COUNT
 };
 
 struct drm_backend {
@@ -203,6 +186,9 @@ struct drm_backend {
 	struct DisplayConfigInfo display_config;
 
 	struct screen_capture *screen_cap;
+
+	/* plane used for views composed by the display hardware */
+	struct weston_plane sdm_plane;
 };
 
 struct drm_mode {
@@ -252,6 +238,7 @@ struct drm_fb {
 struct sdm_layer {
 	struct wl_list link; /* drm_output::sdm_layer_list */
 	struct weston_view *view;
+	struct weston_paint_node *pnode;
 	struct weston_buffer_reference buffer_ref;
 	bool is_cursor;
 	bool is_skip;
@@ -342,10 +329,20 @@ to_drm_output(struct weston_output *base)
 	return container_of(base, struct drm_output, base);
 }
 
+void
+sdm_destroy(struct weston_backend *backend);
+
 static inline struct drm_backend *
 to_drm_backend(struct weston_compositor *base)
 {
-	return container_of(base->backend, struct drm_backend, base);
+	struct weston_backend *backend;
+
+	wl_list_for_each(backend, &base->backend_list, link) {
+		if (backend->destroy == sdm_destroy)
+			return container_of(backend, struct drm_backend, base);
+	}
+
+	return NULL;
 }
 
 static inline struct drm_mode *
@@ -424,7 +421,7 @@ drm_fb_get_from_bo(struct gbm_bo *bo, struct drm_backend *backend,
 extern struct drm_fb *
 drm_fb_get_from_view(struct drm_output *state, struct weston_view *ev);
 extern bool
-drm_can_scanout_dmabuf(struct weston_compositor *ec,
+drm_can_scanout_dmabuf(struct weston_backend *backend,
 		       struct linux_dmabuf_buffer *dmabuf);
 #else
 static inline struct drm_fb *
@@ -435,18 +432,21 @@ drm_fb_get_from_view(struct drm_output *output, struct weston_view *ev)
 }
 
 static inline bool
-drm_can_scanout_dmabuf(struct weston_compositor *ec,
+drm_can_scanout_dmabuf(struct weston_backend *backend,
 		       struct linux_dmabuf_buffer *dmabuf)
 {
 	return false;
 }
 #endif
 
+struct drm_mode *
+drm_output_choose_mode(struct drm_output *output, struct weston_mode *target_mode);
+
 void
 destroy_sdm_layer(struct sdm_layer *layer);
 
 void
-drm_assign_planes(struct weston_output *output_base, void *repaint_data);
+drm_assign_planes(struct weston_output *output_base);
 
 int
 parse_gbm_format(const char *s, uint32_t default_value, uint32_t *gbm_format);
@@ -459,8 +459,6 @@ virtual_vblank(struct weston_output *base);
 
 bool
 is_virtual_output(int display_id);
-
-extern struct gl_renderer_interface *gl_renderer;
 
 #ifdef BUILD_DRM_VIRTUAL
 extern int
@@ -486,9 +484,6 @@ drm_output_fini_egl(struct drm_output *output);
 struct drm_fb *
 drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage);
 
-void
-renderer_switch_binding(struct weston_keyboard *keyboard,
-			const struct timespec *time, uint32_t key, void *data);
 #else
 inline static int
 init_egl(struct drm_backend *b)
@@ -514,12 +509,6 @@ drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage)
 	return NULL;
 }
 
-inline static void
-renderer_switch_binding(struct weston_keyboard *keyboard,
-			const struct timespec *time, uint32_t key, void *data)
-{
-	weston_log("Compiled without GBM/EGL support\n");
-}
 #endif
 
 #ifdef __cplusplus
