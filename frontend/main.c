@@ -47,6 +47,8 @@
 #include <sys/time.h>
 #include <libdisplay-info/info.h>
 #include <linux/limits.h>
+#include <stdarg.h>
+#include <log/log.h>
 
 #include "weston.h"
 #include <libweston/libweston.h>
@@ -73,6 +75,8 @@
 #include <libweston/remoting-plugin.h>
 #include <libweston/pipewire-plugin.h>
 #include <libweston/color.h>
+
+#define LOG_TAG "weston"
 
 #define WINDOW_TITLE "Weston Compositor"
 /* flight recorder size (in bytes) */
@@ -244,6 +248,18 @@ static int
 vlog_continue(const char *fmt, va_list argp)
 {
 	return weston_log_scope_vprintf(log_scope, fmt, argp);
+}
+
+/* logcat_log redirects weston logs to adb logcat */
+static int
+logcat_log(const char *fmt, va_list argp)
+{
+	char buffer[1024] = {0};
+	int ret = vsnprintf(buffer, sizeof(buffer), fmt, argp);
+
+	ALOGI("%s", buffer);
+
+	return ret;
 }
 
 static const char *
@@ -689,6 +705,9 @@ usage(int error_code)
 		"  -B, --backend=BACKEND\tBackend module, one of\n"
 #if defined(BUILD_DRM_COMPOSITOR)
 			"\t\t\t\tdrm\n"
+#endif
+#if defined(BUILD_SDM_COMPOSITOR)
+			"\t\t\t\tsdm\n"
 #endif
 #if defined(BUILD_HEADLESS_COMPOSITOR)
 			"\t\t\t\theadless\n"
@@ -4269,6 +4288,70 @@ load_drm_backend(struct weston_compositor *c, int *argc, char **argv,
 }
 
 static int
+load_sdm_backend(struct weston_compositor *c, int *argc, char **argv,
+		 struct weston_config *wc, enum weston_renderer_type renderer)
+{
+	struct weston_drm_backend_config config = {{ 0, }};
+	struct weston_config_section *section;
+	struct wet_compositor *wet = to_wet_compositor(c);
+	struct wet_backend *wb;
+	bool force_pixman = false;
+
+	wet->drm_use_current_mode = false;
+
+	section = weston_config_get_section(wc, "core", NULL, NULL);
+
+	weston_config_section_get_bool(section, "use-pixman", &force_pixman,
+				       false);
+
+	const struct weston_option options[] = {
+		{ WESTON_OPTION_STRING, "seat", 0, &config.seat_id },
+		{ WESTON_OPTION_STRING, "drm-device", 0, &config.specific_device },
+		{ WESTON_OPTION_BOOLEAN, "current-mode", 0, &wet->drm_use_current_mode },
+		{ WESTON_OPTION_BOOLEAN, "use-pixman", 0, &force_pixman },
+	};
+
+	parse_options(options, ARRAY_LENGTH(options), argc, argv);
+
+	if (force_pixman && renderer != WESTON_RENDERER_AUTO) {
+		weston_log("error: conflicting renderer specification\n");
+		return -1;
+	} else if (force_pixman) {
+		config.renderer = WESTON_RENDERER_PIXMAN;
+	} else {
+		config.renderer = renderer;
+	}
+
+	weston_config_section_get_string(section,
+					 "gbm-format", &config.gbm_format,
+					 NULL);
+	weston_config_section_get_uint(section, "pageflip-timeout",
+				       &config.pageflip_timeout, 0);
+	weston_config_section_get_bool(section, "pixman-shadow",
+				       &config.use_pixman_shadow, true);
+
+	config.base.struct_version = WESTON_DRM_BACKEND_CONFIG_VERSION;
+	config.base.struct_size = sizeof(struct weston_drm_backend_config);
+	config.configure_device = configure_input_device;
+
+	wb = wet_compositor_load_backend(c, WESTON_BACKEND_SDM, &config.base,
+					 drm_heads_changed, NULL);
+
+	free(config.gbm_format);
+	free(config.seat_id);
+	free(config.specific_device);
+
+	if (!wb)
+		return -1;
+
+	/* SDM is a DRM-style backend: remoting and pipewire attach to it
+	 * the same way as to the DRM backend. */
+	wet->drm_backend_loaded = true;
+
+	return 0;
+}
+
+static int
 headless_backend_output_configure(struct weston_output *output)
 {
 	struct wet_output_config defaults = {
@@ -5024,6 +5107,9 @@ load_backend(struct weston_compositor *compositor, const char *name,
 	case WESTON_BACKEND_DRM:
 		return load_drm_backend(compositor, argc, argv, config,
 					renderer);
+	case WESTON_BACKEND_SDM:
+		return load_sdm_backend(compositor, argc, argv, config,
+					renderer);
 	case WESTON_BACKEND_HEADLESS:
 		return load_headless_backend(compositor, argc, argv, config,
 					     renderer);
@@ -5389,7 +5475,10 @@ wet_main(int argc, char *argv[], const struct weston_testsuite_data *test_data)
 	if (!weston_log_file_open(log))
 		return EXIT_FAILURE;
 
-	weston_log_set_handler(vlog, vlog_continue);
+	if (log == NULL || strstr(log, "logcat") == NULL)
+		weston_log_set_handler(vlog, vlog_continue);
+	else
+		weston_log_set_handler(logcat_log, logcat_log);
 
 	logger = weston_log_subscriber_create_log(weston_logfile);
 

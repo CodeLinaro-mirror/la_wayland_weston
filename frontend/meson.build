@@ -17,6 +17,7 @@ deps_weston = [
 	dep_libdl,
 	dep_threads,
 	dep_libdisplay_info,
+	dep_log,
 ]
 
 if get_option('xwayland')
