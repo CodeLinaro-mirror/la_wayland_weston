@@ -127,8 +127,13 @@ weston_drm_format_array_add_format(struct weston_drm_format_array *formats,
 {
 	struct weston_drm_format *fmt;
 
-	/* We should not try to add repeated formats to an array. */
-	assert(!weston_drm_format_array_find_format(formats, format));
+	/*
+	 * The msm/SDE kernel driver can report the same format more than once
+	 * in IN_FORMATS. Weston 10 (QC) returned the existing entry, keep that.
+	 */
+	fmt = weston_drm_format_array_find_format(formats, format);
+	if (fmt)
+		return fmt;
 
 	fmt = wl_array_add(&formats->arr, sizeof(*fmt));
 	if (!fmt) {
@@ -447,8 +452,9 @@ weston_drm_format_add_modifier(struct weston_drm_format *format,
 {
 	uint64_t *mod;
 
-	/* We should not try to add repeated modifiers to a set. */
-	assert(!weston_drm_format_has_modifier(format, modifier));
+	/* msm/SDE can also report repeated modifiers; ignore the duplicate. */
+	if (weston_drm_format_has_modifier(format, modifier))
+		return 0;
 
 	mod = wl_array_add(&format->modifiers, sizeof(*mod));
 	if (!mod) {
