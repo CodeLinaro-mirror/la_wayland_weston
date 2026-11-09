@@ -52,6 +52,40 @@ simple_build_all = simple_clients_enabled.contains('all')
 
 simple_clients = [
 	{
+		'name': 'gbmbuf',
+		'sources': [
+			'simple-gbmbuf.c',
+			xdg_shell_client_protocol_h,
+			xdg_shell_protocol_c,
+			fullscreen_shell_unstable_v1_client_protocol_h,
+			fullscreen_shell_unstable_v1_protocol_c,
+			gbm_buffer_backend_client_protocol_h,
+			gbm_buffer_backend_protocol_c,
+		],
+		'dep_objs': [ dep_wayland_client, dep_libshared, dep_gbm ]
+	},
+	{
+		'name': 'qti-extn-test',
+		'sources': [
+			'weston-qti-extn-test.c',
+			weston_qti_extn_client_protocol_h,
+			weston_qti_extn_protocol_c,
+		],
+		'dep_objs': [ dep_wayland_client, dep_libshared ]
+	},
+	{
+		'name': 'qdcm-solid-color',
+		'sources': [
+			'weston-qdcm-solid-color-tool.c',
+			xdg_shell_client_protocol_h,
+			xdg_shell_protocol_c,
+			xdg_output_unstable_v1_client_protocol_h,
+			xdg_output_unstable_v1_protocol_c,
+		],
+		'dep_objs': [ dep_wayland_client, dep_libshared, dep_libm ],
+		'deps': [ 'egl', 'wayland-egl', 'glesv2', 'wayland-cursor' ],
+	},
+	{
 		'name': 'damage',
 		'sources': [
 			'simple-damage.c',
