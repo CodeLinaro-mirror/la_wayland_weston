@@ -858,6 +858,18 @@ weston_desktop_surface_unset_relative_to(struct weston_desktop_surface *surface)
 }
 
 void
+weston_desktop_surface_set_position(struct weston_desktop_surface *surface,
+				    int32_t x, int32_t y)
+{
+	struct weston_desktop_view *view;
+	struct weston_coord_global pos;
+
+	pos.c = weston_coord(x, y);
+	wl_list_for_each(view, &surface->view_list, link)
+		weston_view_set_position(view->view, pos);
+}
+
+void
 weston_desktop_surface_popup_grab(struct weston_desktop_surface *surface,
 				  struct weston_desktop_surface *parent,
 				  struct weston_desktop_seat *seat,
