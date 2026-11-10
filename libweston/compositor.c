@@ -664,7 +664,6 @@ weston_paint_node_create(struct weston_surface *surface,
 	pixman_region32_init(&pnode->visible);
 	pixman_region32_init(&pnode->visible_previous);
 	pixman_region32_init(&pnode->clipped_view);
-	pixman_region32_copy(&pnode->visible, &view->transform.boundingbox);
 
 	pnode->plane = &pnode->output->primary_plane;
 	pnode->plane_next = NULL;
