@@ -172,9 +172,23 @@ weston_output_dirty_paint_nodes(struct weston_output *output)
 	}
 }
 
+/** Damage a region on all paint nodes below a paint node
+ *
+ * This function applies a damage region to all the paint nodes below a
+ * paint node.
+ *
+ * Paint node damage is clipped to the node's visible region before repaint.
+ * So when we move a paint node within the scene graph, we can't include
+ * the damage for that move on the paint node that moved, or it will be
+ * clipped away. Thus, the need for a function that applies damage to
+ * all lower nodes.
+ *
+ * \param pnode The node below which damage is applied
+ * \param region The damage region
+ */
 static void
 paint_node_damage_below(struct weston_paint_node *pnode,
-			pixman_region32_t *visible_region)
+			pixman_region32_t *region)
 {
 	struct weston_paint_node *lower_node;
 
@@ -198,7 +212,7 @@ paint_node_damage_below(struct weston_paint_node *pnode,
 			continue;
 
 		pixman_region32_union(&lower_node->damage, &lower_node->damage,
-				      visible_region);
+				      region);
 	}
 }
 
