@@ -703,7 +703,8 @@ weston_paint_node_remove_z_order_link(struct weston_paint_node *pnode)
 	pixman_region32_clear(&pnode->visible);
 	pixman_region32_clear(&pnode->clipped_view);
 	pixman_region32_clear(&pnode->damage);
-	pnode->status = WESTON_PAINT_NODE_CLEAN;
+	pnode->status =
+		WESTON_PAINT_NODE_ALL_DIRTY & ~WESTON_PAINT_NODE_PLANE_DIRTY;
 	wl_list_remove(&pnode->z_order_link);
 	wl_list_init(&pnode->z_order_link);
 }
