@@ -600,6 +600,21 @@ paint_node_update_late(struct weston_paint_node *pnode)
 	paint_node_validate_ready(pnode);
 }
 
+/* Clear a paint node's damage related variables to as-new state */
+static void
+weston_paint_node_reset(struct weston_paint_node *pnode)
+{
+	pnode->plane = NULL;
+	pnode->plane_next = NULL;
+	pnode->need_hole = false;
+	pixman_region32_clear(&pnode->visible_previous);
+	pixman_region32_clear(&pnode->visible);
+	pixman_region32_clear(&pnode->clipped_view);
+	pixman_region32_clear(&pnode->damage);
+	pnode->status =
+		WESTON_PAINT_NODE_ALL_DIRTY & ~WESTON_PAINT_NODE_PLANE_DIRTY;
+}
+
 static struct weston_paint_node *
 weston_paint_node_create(struct weston_surface *surface,
 			 struct weston_view *view,
@@ -647,14 +662,9 @@ weston_paint_node_create(struct weston_surface *surface,
 	pixman_region32_init(&pnode->visible_previous);
 	pixman_region32_init(&pnode->clipped_view);
 
-	pnode->plane = NULL;
-	pnode->plane_next = NULL;
-
 	pnode->view_transform_matrix = &view->transform.matrix;
 
-	pnode->need_hole = false;
-	pnode->status =
-		WESTON_PAINT_NODE_ALL_DIRTY & ~WESTON_PAINT_NODE_PLANE_DIRTY;
+	weston_paint_node_reset(pnode);
 
 	return pnode;
 }
@@ -678,14 +688,8 @@ weston_paint_node_remove_z_order_link(struct weston_paint_node *pnode)
 	 */
 	pnode->output->paint_node_changes |= WESTON_PAINT_NODE_ALL_DIRTY;
 
-	/* Clear damage related variables to as-new state */
-	pnode->plane = NULL;
-	pixman_region32_clear(&pnode->visible_previous);
-	pixman_region32_clear(&pnode->visible);
-	pixman_region32_clear(&pnode->clipped_view);
-	pixman_region32_clear(&pnode->damage);
-	pnode->status =
-		WESTON_PAINT_NODE_ALL_DIRTY & ~WESTON_PAINT_NODE_PLANE_DIRTY;
+	weston_paint_node_reset(pnode);
+
 	wl_list_remove(&pnode->z_order_link);
 	wl_list_init(&pnode->z_order_link);
 }
