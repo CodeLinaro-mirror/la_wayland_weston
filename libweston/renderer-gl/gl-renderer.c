@@ -274,6 +274,9 @@ struct gl_buffer_state {
 	int num_images;
 	enum gl_shader_texture_variant shader_variant;
 
+	/* EGLImage comes from a legacy EGL_WL_bind_wayland_display buffer. */
+	bool legacy_egl_buffer;
+
 	struct weston_color_representation egl_image_import_color_rep;
 
 	/* For non-default color representations we need to re-import
@@ -1490,7 +1493,11 @@ recreate_and_specify_textures(struct gl_buffer_state *gb,
 
 	for (int i = 0; i < gb->num_images; ++i) {
 		glBindTexture(gb->parameters[i].target, gb->textures[i]);
-		if (gl_extensions_has(gr, EXTENSION_EXT_EGL_IMAGE_STORAGE)) {
+		/* Images of legacy EGL wayland buffers (Adreno) fail with
+		 * GL_INVALID_OPERATION in glEGLImageTargetTexStorageEXT and
+		 * sample as black, so bind them as mutable textures. */
+		if (gl_extensions_has(gr, EXTENSION_EXT_EGL_IMAGE_STORAGE) &&
+		    !gb->legacy_egl_buffer) {
 			gr->image_target_tex_storage(gb->parameters[i].target,
 				images[i], NULL);
 		} else {
@@ -3295,6 +3302,7 @@ gl_renderer_fill_buffer_info(struct weston_compositor *ec,
 		return false;
 
 	gb->gr = gr;
+	gb->legacy_egl_buffer = true;
 	pixman_region32_init(&gb->texture_damage);
 
 	buffer->legacy_buffer = (struct wl_buffer *)buffer->resource;
