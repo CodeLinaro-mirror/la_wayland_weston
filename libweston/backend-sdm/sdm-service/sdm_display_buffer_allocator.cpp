@@ -42,14 +42,7 @@ SdmDisplayBufferAllocator::SdmDisplayBufferAllocator(bool use_pixman) {
     int drm_fd = get_drm_master_fd();
 
     gbm_ = gbm_create_device(drm_fd);
-    int gpu_fd = open("/dev/kgsl-3d0", O_RDWR);
-    if (gpu_fd < 0) {
-      is_gpu_available_ = false;
-    }
-    if (gpu_fd >= 0) {
-      close(gpu_fd);
-      gpu_fd = -1;
-    }
+    is_gpu_available_ = (access("/dev/kgsl-3d0", R_OK | W_OK) == 0);
 
     is_pixman_available_ = use_pixman;
 }
