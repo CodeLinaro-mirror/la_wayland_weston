@@ -1196,6 +1196,12 @@ struct weston_compositor {
 	struct content_protection *content_protection;
 };
 
+/* Client a buffer was attached by, for the surface-commit trace. */
+struct weston_trace_owner {
+	uint32_t pid;
+	uint32_t surface_id;
+};
+
 struct weston_buffer {
 	struct wl_resource *resource;
 	struct wl_signal destroy_signal;
@@ -1209,6 +1215,7 @@ struct weston_buffer {
 	uint32_t busy_count;
 	int y_inverted;
 	void *backend_private;
+	struct weston_trace_owner trace_owner;
 };
 
 struct weston_buffer_reference {
@@ -1251,6 +1258,7 @@ struct weston_buffer_release {
 	/* The fence fd, if any, associated with this release. If the fence fd
 	 * is -1 then this is considered an immediate release. */
 	int fence_fd;
+	struct weston_trace_owner trace_owner;
 };
 
 struct weston_buffer_release_reference {
