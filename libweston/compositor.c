@@ -1538,9 +1538,11 @@ weston_paint_node_get_opaque_region(const struct weston_paint_node *pnode)
 }
 
 static const char *
-paint_node_mask_to_str(enum weston_paint_node_status pnode_status)
+paint_node_status_to_str(enum weston_paint_node_status pnode_status)
 {
 	switch (pnode_status) {
+	case WESTON_PAINT_NODE_CLEAN:
+		return "(clean)";
 	case WESTON_PAINT_NODE_OUTPUT_DIRTY:
 		return "output";
 	case WESTON_PAINT_NODE_VIEW_DIRTY:
@@ -1555,18 +1557,14 @@ paint_node_mask_to_str(enum weston_paint_node_status pnode_status)
 		return "rate";
 	case WESTON_PAINT_NODE_PROTECTION_DIRTY:
 		return "protection";
-	case WESTON_PAINT_NODE_ALL_DIRTY:
-		return "all";
-	default: /* we don't handle 0x0 bits in bits_to_stream + please
-		    compiler with default */
-		return "clean";
 	}
+	return "???";
 }
 
 static char *
 weston_paint_node_status_mask_to_str(struct weston_paint_node *pnode)
 {
-	return bits_to_str(pnode->shadow_status, paint_node_mask_to_str);
+	return bits_to_str(pnode->shadow_status, paint_node_status_to_str);
 }
 
 static void
