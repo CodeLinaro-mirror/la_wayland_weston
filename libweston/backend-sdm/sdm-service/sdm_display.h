@@ -36,6 +36,7 @@
 #include <utils/debug.h>
 #include <utils/constants.h>
 #include <utils/formats.h>
+#include <utils/utils.h>
 #include <stdio.h>
 #include <string>
 #include <utility>
@@ -297,7 +298,7 @@ class SdmDisplay : public SdmDisplayInterface, DisplayEventHandler, SdmDisplayDe
 
     /*! @brief Event handler for events received by Display HAL. */
     virtual DisplayError HandleEvent(DisplayEvent event);
-    virtual DisplayError Refresh();
+    virtual DisplayError Refresh(RefreshType type);
     virtual void MMRMEvent(bool restricted){
       return;
     }
