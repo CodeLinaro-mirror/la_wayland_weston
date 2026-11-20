@@ -638,6 +638,10 @@ drm_fb_get_from_view(struct drm_output *output, struct weston_view *ev)
 			return NULL;
 	} else if (buffer->type == WESTON_BUFFER_GBM) {
 		gbmbuf = buffer->gbm_buffer;
+		/* The client may destroy the wl_buffer while it is still
+		 * the current content of the surface. */
+		if (!gbmbuf)
+			return NULL;
 		//gstreamer will use this for buffer sharing
 		struct gbm_buf_info gbmbuf_info = {
 			.fd = gbmbuf->fd,
