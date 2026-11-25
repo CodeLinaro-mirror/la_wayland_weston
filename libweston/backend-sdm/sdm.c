@@ -55,6 +55,9 @@
 static const char default_seat[] = "seat0";
 #define FENCE_TIMEOUT 1000
 
+/* Max wait for clients to re-lay out after a rotation. */
+#define ROTATION_FREEZE_MAX_MS 500
+
 enum {
     PRIMARY_DISPLAY_ID = 0,
     EXTERNAL_DISPLAY_ID = 1,
@@ -153,6 +156,17 @@ sdm_weston_transformed_rect(struct drm_output *output,
 	*tbox = weston_transformed_rect(output->base.width,
 					output->base.height,
 					output->base.transform,
+					output->base.current_scale,
+					box);
+}
+
+void
+sdm_weston_unrotated_rect(struct drm_output *output,
+			  pixman_box32_t *tbox, pixman_box32_t box)
+{
+	*tbox = weston_transformed_rect(output->committed_width,
+					output->committed_height,
+					output->committed_transform,
 					output->base.current_scale,
 					box);
 }
@@ -265,7 +279,9 @@ drm_output_update_complete(struct drm_output *output, uint32_t flags,
 	if (output->pageflip_timer)
 		wl_event_source_timer_update(output->pageflip_timer, 0);
 
-	drm_fb_unref(output->next_fb);
+	/* Hold the fb on screen so a rotation freeze can present it again. */
+	drm_fb_unref(output->scanout_fb);
+	output->scanout_fb = output->next_fb;
 	output->next_fb = NULL;
 
 	ClearSDMLayers(output);
@@ -402,6 +418,78 @@ drm_set_backlight(struct weston_output *output_base, uint32_t value)
 }
 
 static int
+rotation_timer_handler(void *data)
+{
+	struct drm_output *output = data;
+
+	weston_output_schedule_repaint(&output->base);
+	return 0;
+}
+
+/* Full-output view still laid out for the pre-rotation geometry. */
+static bool
+view_awaits_relayout(struct drm_output *output, struct weston_view *ev)
+{
+	pixman_box32_t *box = pixman_region32_extents(&ev->transform.boundingbox);
+	int32_t w = box->x2 - box->x1;
+	int32_t h = box->y2 - box->y1;
+
+	return box->x1 >= output->base.x && box->y1 >= output->base.y &&
+	       box->x2 <= output->base.x + output->committed_width &&
+	       box->y2 <= output->base.y + output->committed_height &&
+	       (w == output->committed_width || h == output->committed_height) &&
+	       (w > output->base.width || h > output->base.height ||
+		(w < output->base.width && h < output->base.height));
+}
+
+/* After a transform change, keep the pre-rotation frame and layer geometry
+ * until full-output views re-lay out or ROTATION_FREEZE_MAX_MS expires,
+ * then switch all layers at once. */
+void
+drm_output_update_rotation_freeze(struct drm_output *output)
+{
+	struct weston_compositor *c = output->base.compositor;
+	struct wl_event_loop *loop;
+	struct weston_view *ev;
+	struct timespec now;
+
+	if (!output->committed_valid || is_virtual_output(output->display_id))
+		return;
+	if (!output->rotation_freeze &&
+	    output->base.transform == output->committed_transform)
+		return;
+
+	weston_compositor_read_presentation_clock(c, &now);
+	if (!output->rotation_freeze) {
+		output->rotation_freeze = true;
+		output->rotation_freeze_start = now;
+		if (!output->rotation_timer) {
+			loop = wl_display_get_event_loop(c->wl_display);
+			output->rotation_timer =
+				wl_event_loop_add_timer(loop, rotation_timer_handler, output);
+		}
+		if (output->rotation_timer)
+			wl_event_source_timer_update(output->rotation_timer,
+						     ROTATION_FREEZE_MAX_MS + 1);
+	}
+
+	if (timespec_sub_to_msec(&now, &output->rotation_freeze_start) < ROTATION_FREEZE_MAX_MS) {
+		wl_list_for_each(ev, &c->view_list, link) {
+			if ((ev->output_mask & (1u << output->base.id)) &&
+			    view_awaits_relayout(output, ev))
+				return;
+		}
+	} else {
+		weston_log("%s: rotation freeze timed out on %s\n", __func__,
+			   output->base.name);
+	}
+
+	output->rotation_freeze = false;
+	if (output->rotation_timer)
+		wl_event_source_timer_update(output->rotation_timer, 0);
+}
+
+static int
 drm_output_repaint(struct weston_output *output_base,
 		   pixman_region32_t *damage,
 		   void *repaint_data)
@@ -413,6 +501,13 @@ drm_output_repaint(struct weston_output *output_base,
 
 	if (output->next_fb)
 		return 0;
+
+	if (output->rotation_freeze && output->scanout_fb) {
+		/* Present the on-screen frame again; damage stays pending. */
+		output->next_fb = drm_fb_ref(output->scanout_fb);
+		output->page_flip_pending = true;
+		return 0;
+	}
 
 	drm_output_render(output, damage);
 	if (!output->next_fb) {
@@ -528,6 +623,12 @@ drm_repaint_flush(struct weston_compositor *compositor, void *repaint_data)
 		drm_output->atomic_complete_pending = true;
 		drm_output->page_flip_pending = false;
 		drm_output->commit_pending = false;
+		if (!drm_output->rotation_freeze) {
+			drm_output->committed_valid = true;
+			drm_output->committed_transform = output->transform;
+			drm_output->committed_width = output->width;
+			drm_output->committed_height = output->height;
+		}
 	}
 
 	b->repaint_data = NULL;
@@ -922,6 +1023,9 @@ drm_output_deinit(struct weston_output *base)
 	struct drm_output *output = to_drm_output(base);
 	struct drm_backend *b = to_drm_backend(base->compositor);
 
+	drm_fb_unref(output->scanout_fb);
+	output->scanout_fb = NULL;
+
 	if (b->use_pixman)
 		drm_output_fini_pixman(output);
 	else
@@ -947,6 +1051,8 @@ drm_output_destroy(struct weston_output *base)
 
 	if (output->pageflip_timer)
 		wl_event_source_remove(output->pageflip_timer);
+	if (output->rotation_timer)
+		wl_event_source_remove(output->rotation_timer);
 
 	drm_output_disable_vblank(output);
 	weston_output_release(&output->base);

@@ -91,6 +91,7 @@ drm_assign_planes(struct weston_output *output_base, void *repaint_data)
 	pixman_region32_t overlap, surface_overlap;
 
 	pixman_region32_init(&overlap);
+	drm_output_update_rotation_freeze(output);
 
 	output->view_count = 0;
 	wl_list_init(&output->sdm_layer_list);

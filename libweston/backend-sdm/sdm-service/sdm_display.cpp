@@ -1146,8 +1146,9 @@ int SdmDisplay::PrepareNormalLayerGeometry(struct drm_output *output,
     if (ComputeDirtyRegion(ev, &layer->dirty_regions))
         return -1;
 
-    /* Set no transform for view since bounding box already been applied by transform */
-    layer->transform = SDM_TRANSFORM_NORMAL;
+    /* Let SDM apply the output transform; keep the old one while frozen. */
+    layer->transform = GetSDMTransform(output->rotation_freeze ?
+                                       output->committed_transform : output->base.transform);
     /* Get global alpha */
     layer->plane_alpha = GetGlobalAlpha(ev);
 
@@ -1169,8 +1170,6 @@ int SdmDisplay::PrepareNormalLayerGeometry(struct drm_output *output,
     // Video layers are always opaque
     if (layer->flags.video_present) {
         layer->blending = SDM_BLENDING_NONE;
-        // Use inline rotator to transform video layer
-        layer->transform = GetSDMTransform(output->base.transform);
     }
 
     /* Initialize all views with GPU composition first, SDM will update them after prepare */
@@ -1778,22 +1777,39 @@ uint32_t SdmDisplay::ConvertToOpaqueGbmFormat(uint32_t format)
     return ret;
 }
 
+/* Pre-rotation output area while a rotation is frozen. */
+static void GetLayoutRegion(struct drm_output *output, pixman_region32_t *region)
+{
+    if (output->rotation_freeze)
+        pixman_region32_init_rect(region, output->base.x, output->base.y,
+                                  output->committed_width, output->committed_height);
+    else {
+        pixman_region32_init(region);
+        pixman_region32_copy(region, &output->base.region);
+    }
+}
+
 void SdmDisplay::ComputeSrcDstRect(struct drm_output *output, struct weston_view *ev,
                     struct Rect *src_ret, struct Rect *dst_ret)
 {
-    pixman_region32_t src_rect, dest_rect;
+    pixman_region32_t src_rect, dest_rect, layout;
     float sx1, sy1, sx2, sy2;
+
+    GetLayoutRegion(output, &layout);
 
     /* dst rect */
     pixman_region32_init(&dest_rect);
-    pixman_region32_intersect(&dest_rect, &ev->transform.boundingbox, &output->base.region);
+    pixman_region32_intersect(&dest_rect, &ev->transform.boundingbox, &layout);
 
     pixman_region32_translate(&dest_rect, -output->base.x, -output->base.y);
 
     pixman_box32_t *box, tbox = {0};
     box = pixman_region32_extents(&dest_rect);
 
-    sdm_weston_transformed_rect(output, &tbox, *box);
+    if (output->rotation_freeze)
+        sdm_weston_unrotated_rect(output, &tbox, *box);
+    else
+        sdm_weston_transformed_rect(output, &tbox, *box);
 
     dst_ret->left = tbox.x1;
     dst_ret->right = tbox.x2;
@@ -1804,8 +1820,8 @@ void SdmDisplay::ComputeSrcDstRect(struct drm_output *output, struct weston_view
 
     /* src rect */
     pixman_region32_init(&src_rect);
-    pixman_region32_intersect(&src_rect, &ev->transform.boundingbox,
-                              &output->base.region);
+    pixman_region32_intersect(&src_rect, &ev->transform.boundingbox, &layout);
+    pixman_region32_fini(&layout);
     box = pixman_region32_extents(&src_rect);
 
     sdm_weston_global_transform_rect(ev, box, &sx1, &sy1, &sx2, &sy2);
@@ -1879,14 +1895,16 @@ int SdmDisplay::GetVisibleRegion(struct drm_output *output, struct weston_view *
                                          pixman_region32_t *aboved_opaque,
                                          struct RectArray *visible)
 {
-    pixman_region32_t temp;
+    pixman_region32_t temp, layout;
     pixman_box32_t *rectangles = NULL;
     int n, i;
 
+    GetLayoutRegion(output, &layout);
     pixman_region32_init(&temp);
     pixman_region32_copy(&temp, &ev->transform.boundingbox);
     pixman_region32_subtract(&temp, &temp, aboved_opaque);
-    pixman_region32_intersect(&temp, &output->base.region, &temp);
+    pixman_region32_intersect(&temp, &layout, &temp);
+    pixman_region32_fini(&layout);
     pixman_region32_translate(&temp, -output->base.x, -output->base.y);
 
     rectangles = pixman_region32_rectangles(&temp, &n);
