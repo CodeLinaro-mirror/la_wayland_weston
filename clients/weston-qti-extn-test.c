@@ -44,6 +44,7 @@ struct display {
   struct wl_display *display;
   struct wl_compositor *compositor;
   struct weston_qti_extn *qti_extn;
+  uint32_t qti_extn_version;
 };
 struct display display;
 
@@ -54,7 +55,9 @@ global_registry_handler(void *data, struct wl_registry *registry, uint32_t id,
   if (strcmp(interface, "wl_compositor") == 0) {
     display.compositor = wl_registry_bind(registry, id, &wl_compositor_interface, 1);
   } else if (strcmp(interface, "weston_qti_extn") == 0) {
-    display.qti_extn = wl_registry_bind(registry, id, &weston_qti_extn_interface, 1);
+    display.qti_extn_version = version < 2 ? version : 2;
+    display.qti_extn = wl_registry_bind(registry, id, &weston_qti_extn_interface,
+                                        display.qti_extn_version);
   }
 }
 
@@ -123,7 +126,8 @@ int main(int argc, char **argv) {
             2. Power Off \n \
             3. set output state \n \
             4. set brightness \n \
-            5. Exit \n");
+            5. Exit \n \
+            6. set output transform \n");
   printf("enter your choice : ");
   long int choice = get_integer_input();
   int loop = 1;
@@ -171,6 +175,25 @@ int main(int argc, char **argv) {
       case 5:
         loop = 0;
       break;
+      case 6:
+        if (display.qti_extn_version < 2) {
+          printf("set_output_transform not supported by compositor\n");
+          break;
+        }
+        printf("enter your output name : ");
+        fgets(output_name, MAX_STRING, stdin);
+        fflush(stdin);
+        output_name[strlen(output_name) - 1] = '\0';
+        printf("Enter transform [0:normal 1:90 2:180 3:270 4-7:flipped] : ");
+        uint32_t transform = (uint32_t) get_integer_input();
+        if (transform > 7) {
+          printf("Invalid input. Please try again.\n");
+          break;
+        }
+        weston_qti_extn_set_output_transform(display.qti_extn,
+                                            (const char *)output_name, transform);
+        printf("set output(%s) transform to %u\n", output_name, transform);
+      break;
       default :
         printf("wrong choice Enter again\n");
       break;
@@ -186,7 +209,8 @@ int main(int argc, char **argv) {
               2. Power Off \n \
               3. set output state \n \
               4. set brightness \n \
-              5. Exit \n");
+              5. Exit \n \
+              6. set output transform \n");
     printf("enter your choice : ");
     choice = get_integer_input();
   }

@@ -4863,6 +4863,33 @@ shell_resize_surface_to_output(struct desktop_shell *shell,
 					output->height);
 }
 
+static void
+handle_output_resized_layer(struct desktop_shell *shell,
+			    struct weston_layer *layer, void *data)
+{
+	struct weston_output *output = data;
+	struct weston_view *view;
+
+	wl_list_for_each(view, &layer->view_list.link, layer_link.link) {
+		struct shell_surface *shsurf = get_shell_surface(view->surface);
+		struct weston_desktop_surface *dsurface;
+		int32_t width, height;
+
+		if (!shsurf || shsurf->output != output)
+			continue;
+
+		dsurface = shsurf->desktop_surface;
+		if (weston_desktop_surface_get_fullscreen(dsurface)) {
+			width = output->width;
+			height = output->height;
+		} else if (weston_desktop_surface_get_maximized(dsurface)) {
+			get_maximized_size(shsurf, &width, &height);
+		} else {
+			continue;
+		}
+		weston_desktop_surface_set_size(dsurface, width, height);
+	}
+}
 
 static void
 handle_output_resized(struct wl_listener *listener, void *data)
@@ -4874,6 +4901,7 @@ handle_output_resized(struct wl_listener *listener, void *data)
 
 	shell_resize_surface_to_output(shell, sh_output->background_surface, output);
 	shell_resize_surface_to_output(shell, sh_output->panel_surface, output);
+	shell_for_each_layer(shell, handle_output_resized_layer, output);
 }
 
 static void

@@ -53,6 +53,9 @@ void set_brightness(struct wl_client *client, struct wl_resource *resource,
 void set_output_state(struct wl_client *client, struct wl_resource *resource,
                       const char* output_name, uint32_t state);
 
+void set_output_transform(struct wl_client *client, struct wl_resource *resource,
+                          const char* output_name, uint32_t transform);
+
 /** Advertise weston_qti_extn_setup support
  *
  * Calling this initializes the weston_qti_extn protocol support, so that
