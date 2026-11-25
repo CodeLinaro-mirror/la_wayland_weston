@@ -33,6 +33,7 @@
 #include "weston-test-client-helper.h"
 #include "weston-test-fixture-compositor.h"
 #include "weston-test-assert.h"
+#include "image-iter.h"
 
 static enum test_result_code
 fixture_setup(struct weston_test_harness *harness)
@@ -348,8 +349,122 @@ test_surface_unmaps_on_null(struct wet_testsuite_data *suite_data)
 	return RESULT_OK;
 }
 
+static uint32_t
+screenshot_pixel(struct client *client, int x, int y)
+{
+	struct buffer *shot;
+	struct image_header ih;
+	uint32_t pixel;
+
+	shot = capture_screenshot_of_output(client, NULL);
+	test_assert_ptr_not_null(shot);
+	ih = image_header_from(shot->image);
+	pixel = image_header_get_row_u32(&ih, y)[x] & 0x00ffffff;
+	buffer_destroy(shot);
+
+	return pixel;
+}
+
+static void
+move_and_wait_for_repaint(struct client *client,
+			  struct wet_testsuite_data *suite_data,
+			  struct buffer *buf, int x, int y)
+{
+	client_push_breakpoint(client, suite_data,
+			       WESTON_TEST_BREAKPOINT_POST_REPAINT,
+			       (struct wl_proxy *) client->output->wl_output);
+	weston_test_move_surface(client->test->weston_test,
+				 client->surface->wl_surface, x, y);
+	if (buf) {
+		wl_surface_attach(client->surface->wl_surface, buf->proxy, 0, 0);
+		wl_surface_damage_buffer(client->surface->wl_surface, 0, 0,
+					 100, 100);
+	} else {
+		/* Since the action of weston_test_move_surface is taken in
+		 * the surface committed callback, we need to ensure something
+		 * happens to make that callback fire.
+		 *
+		 * A dirty surface position does that, and wl_surface_offset
+		 * will set it.
+		 */
+		wl_surface_offset(client->surface->wl_surface, 1, 0);
+	}
+	wl_surface_commit(client->surface->wl_surface);
+	RUN_INSIDE_BREAKPOINT(client, suite_data) {
+		test_assert_enum_eq(breakpoint->template_->breakpoint,
+				    WESTON_TEST_BREAKPOINT_POST_REPAINT);
+	}
+}
+
+static enum test_result_code
+paint_node_damaged_on_return_to_output(struct wet_testsuite_data *suite_data)
+{
+	struct client *client;
+	struct buffer *red_buf;
+	pixman_color_t red;
+
+	color_rgb888(&red, 255, 0, 0);
+
+	client = create_client();
+	test_assert_ptr_not_null(client);
+	client->surface = create_test_surface(client);
+	weston_test_move_pointer(client->test->weston_test, 0, 1, 0, 2, 30);
+
+	red_buf = create_shm_buffer_a8r8g8b8(client, 100, 100);
+	fill_image_with_color(red_buf->image, &red);
+
+	move_and_wait_for_repaint(client, suite_data, red_buf, 50, 50);
+	test_assert_u32_eq(screenshot_pixel(client, 100, 100), 0xff0000);
+
+	move_and_wait_for_repaint(client, suite_data, NULL, 1000, 1000);
+	move_and_wait_for_repaint(client, suite_data, NULL, 50, 50);
+	test_assert_u32_eq(screenshot_pixel(client, 100, 100), 0xff0000);
+
+	buffer_destroy(red_buf);
+	client_destroy(client);
+
+	return RESULT_OK;
+}
+
+static enum test_result_code
+paint_node_attaches_buffer_committed_off_output(
+	struct wet_testsuite_data *suite_data)
+{
+	struct client *client;
+	struct buffer *red_buf, *green_buf;
+	pixman_color_t red, green;
+
+	color_rgb888(&red, 255, 0, 0);
+	color_rgb888(&green, 0, 255, 0);
+
+	client = create_client();
+	test_assert_ptr_not_null(client);
+	client->surface = create_test_surface(client);
+	weston_test_move_pointer(client->test->weston_test, 0, 1, 0, 2, 30);
+
+	red_buf = create_shm_buffer_a8r8g8b8(client, 100, 100);
+	fill_image_with_color(red_buf->image, &red);
+	green_buf = create_shm_buffer_a8r8g8b8(client, 100, 100);
+	fill_image_with_color(green_buf->image, &green);
+
+	move_and_wait_for_repaint(client, suite_data, red_buf, 50, 50);
+	test_assert_u32_eq(screenshot_pixel(client, 100, 100), 0xff0000);
+
+	move_and_wait_for_repaint(client, suite_data, green_buf, 1000, 1000);
+	move_and_wait_for_repaint(client, suite_data, NULL, 50, 50);
+	test_assert_u32_eq(screenshot_pixel(client, 100, 100), 0x00ff00);
+
+	buffer_destroy(red_buf);
+	buffer_destroy(green_buf);
+	client_destroy(client);
+
+	return RESULT_OK;
+}
+
 DECLARE_TEST_LIST(
 	TESTFN(paint_node_status_on_repaint),
 	TESTFN(top_surface_present_in_output_repaint),
 	TESTFN(test_surface_unmaps_on_null),
+	TESTFN(paint_node_damaged_on_return_to_output),
+	TESTFN(paint_node_attaches_buffer_committed_off_output),
 );
