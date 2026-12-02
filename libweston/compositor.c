@@ -2420,6 +2420,188 @@ weston_buffer_from_resource(struct wl_resource *resource)
 	return buffer;
 }
 
+#ifdef QCOM_BSP
+/*
+ * "surface-commit" trace, enabled by "weston-debug surface-commit" or
+ * WESTON_SURFACE_COMMIT_TRACE=1. Text goes to the log scope, atrace
+ * counters to trace_marker:
+ *
+ *	wl_commit_<pid>_<surface id>
+ *	wl_buf_release_<pid>_<surface id>
+ *	wl_repaint_disp<output id>
+ *	wl_frame_done_disp<output id>
+ */
+enum {
+	COMMIT_TRACE_NO_BUFFER = 1,
+	COMMIT_TRACE_BUFFER = 2,
+	COMMIT_TRACE_UNMAP = 3,
+};
+
+enum {
+	RELEASE_TRACE_WL_BUFFER = 1,
+	RELEASE_TRACE_FENCED = 2,
+	RELEASE_TRACE_IMMEDIATE = 3,
+};
+
+enum {
+	FRAME_DONE_TRACE_COMPLETE = 1,		/* frame completed */
+	FRAME_DONE_TRACE_RESTART = 2,		/* loop restart on a vblank */
+	FRAME_DONE_TRACE_RESTART_NOW = 3,	/* loop restart without one */
+};
+
+static bool commit_trace_forced;
+
+static int commit_trace_fd = -1;
+static pid_t commit_trace_pid;
+static bool commit_trace_open_failed;
+
+static const char * const commit_trace_marker_paths[] = {
+	"/sys/kernel/tracing/trace_marker",
+	"/sys/kernel/debug/tracing/trace_marker",
+};
+
+static void
+commit_trace_marker_open(void)
+{
+	unsigned i = 0;
+
+	if (commit_trace_fd >= 0)
+		return;
+
+	for (i = 0; i < ARRAY_LENGTH(commit_trace_marker_paths); i++) {
+		commit_trace_fd = open(commit_trace_marker_paths[i],
+				       O_WRONLY | O_CLOEXEC);
+		if (commit_trace_fd >= 0)
+			break;
+	}
+
+	if (commit_trace_fd < 0) {
+		if (!commit_trace_open_failed)
+			weston_log("surface-commit: no writable trace_marker, "
+				   "ftrace markers disabled (%s)\n",
+				   strerror(errno));
+		commit_trace_open_failed = true;
+		return;
+	}
+
+	commit_trace_pid = getpid();
+	weston_log("surface-commit: writing ftrace markers to %s\n",
+		   commit_trace_marker_paths[i]);
+}
+
+static void
+commit_trace_marker_close(void)
+{
+	if (commit_trace_fd < 0)
+		return;
+
+	close(commit_trace_fd);
+	commit_trace_fd = -1;
+}
+
+/** atrace counter sample: "C|<pid>|<name>|<value>" */
+static void
+commit_trace_counter(const char *name, int64_t value)
+{
+	char buf[128] = "";
+	int len = 0;
+
+	if (commit_trace_fd < 0)
+		return;
+
+	len = snprintf(buf, sizeof buf, "C|%d|%s|%" PRId64,
+		       (int) commit_trace_pid, name, value);
+	if (len <= 0 || (size_t) len >= sizeof buf)
+		return;
+
+	if (write(commit_trace_fd, buf, len) < 0)
+		return;
+}
+
+/* Static, as buffer release paths cannot reach the compositor. */
+static struct weston_log_scope *commit_trace_scope;
+
+static inline bool
+commit_trace_enabled(void)
+{
+	return commit_trace_forced ||
+	       weston_log_scope_is_enabled(commit_trace_scope);
+}
+
+static void
+surface_commit_trace_new_subscription(struct weston_log_subscription *sub,
+				      void *data)
+{
+	commit_trace_marker_open();
+}
+
+static void
+trace_owner_stamp(struct weston_trace_owner *owner,
+		  struct wl_resource *surface_resource)
+{
+	pid_t pid = 0;
+
+	owner->pid = 0;
+	owner->surface_id = 0;
+
+	/* compositor-internal surface */
+	if (!surface_resource)
+		return;
+
+	wl_client_get_credentials(wl_resource_get_client(surface_resource),
+				  &pid, NULL, NULL);
+	owner->pid = (uint32_t) pid;
+	owner->surface_id = wl_resource_get_id(surface_resource);
+}
+
+static void
+buffer_release_trace(const struct weston_trace_owner *owner, int kind,
+		     const char *what, uint32_t id)
+{
+	struct timespec now = {};
+	char track[64] = "";
+
+	if (!owner->surface_id)
+		return;
+
+	snprintf(track, sizeof track, "wl_buf_release_%u_%u",
+		 owner->pid, owner->surface_id);
+	commit_trace_counter(track, kind);
+	commit_trace_counter(track, 0);
+
+	if (!weston_log_scope_is_enabled(commit_trace_scope))
+		return;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	weston_log_scope_printf(commit_trace_scope,
+				"[%10ld.%06ld] pid %u surface %u released "
+				"%s@%u\n", (long) now.tv_sec,
+				now.tv_nsec / 1000, owner->pid,
+				owner->surface_id, what, id);
+}
+
+static void
+output_trace(struct weston_output *output, const char *what, int64_t value,
+	     const char *event)
+{
+	struct timespec now = {};
+	char track[32] = "";
+
+	snprintf(track, sizeof track, "%s_disp%u", what, output->id);
+	commit_trace_counter(track, value);
+
+	if (!event || !weston_log_scope_is_enabled(commit_trace_scope))
+		return;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	weston_log_scope_printf(commit_trace_scope,
+				"[%10ld.%06ld] disp%u %s\n", (long) now.tv_sec,
+				now.tv_nsec / 1000, output->id, event);
+}
+#endif /* QCOM_BSP */
+
 static void
 weston_buffer_reference_handle_destroy(struct wl_listener *listener,
 				       void *data)
@@ -2441,6 +2623,13 @@ weston_buffer_reference(struct weston_buffer_reference *ref,
 		if (ref->buffer->busy_count == 0) {
 			assert(wl_resource_get_client(ref->buffer->resource));
 			wl_buffer_send_release(ref->buffer->resource);
+#ifdef QCOM_BSP
+			if (commit_trace_enabled())
+				buffer_release_trace(&ref->buffer->trace_owner,
+						     RELEASE_TRACE_WL_BUFFER,
+						     "wl_buffer",
+						     wl_resource_get_id(ref->buffer->resource));
+#endif
 		}
 		wl_list_remove(&ref->destroy_listener.link);
 	}
@@ -2480,6 +2669,19 @@ weston_buffer_release_destroy(struct weston_buffer_release *buffer_release)
 		zwp_linux_buffer_release_v1_send_immediate_release(
 			resource);
 	}
+
+#ifdef QCOM_BSP
+	/* Before destroy, while the resource id is still valid. */
+	if (commit_trace_enabled())
+		buffer_release_trace(&buffer_release->trace_owner,
+				     release_fence_fd >= 0 ?
+				     RELEASE_TRACE_FENCED :
+				     RELEASE_TRACE_IMMEDIATE,
+				     release_fence_fd >= 0 ?
+				     "zwp_linux_buffer_release_v1 (fenced)" :
+				     "zwp_linux_buffer_release_v1 (immediate)",
+				     wl_resource_get_id(resource));
+#endif
 
 	wl_resource_destroy(resource);
 }
@@ -2521,6 +2723,11 @@ static void
 weston_surface_attach(struct weston_surface *surface,
 		      struct weston_buffer *buffer)
 {
+#ifdef QCOM_BSP
+	if (buffer)
+		trace_owner_stamp(&buffer->trace_owner, surface->resource);
+#endif
+
 	weston_buffer_reference(&surface->buffer_ref, buffer);
 
 	if (!buffer) {
@@ -2886,11 +3093,19 @@ weston_output_repaint(struct weston_output *output, void *repaint_data)
 	int r;
 	uint32_t frame_time_msec;
 	enum weston_hdcp_protection highest_requested = WESTON_HDCP_DISABLE;
+#ifdef QCOM_BSP
+	bool traced = false;
+#endif
 
 	if (output->destroying)
 		return 0;
 
 	TL_POINT(ec, "core_repaint_begin", TLP_OUTPUT(output), TLP_END);
+#ifdef QCOM_BSP
+	traced = commit_trace_enabled();
+	if (traced)
+		output_trace(output, "wl_repaint", 1, "repaint");
+#endif
 
 	/* Rebuild the surface list and update surface transforms up front. */
 	weston_compositor_build_view_list(ec, output);
@@ -2973,6 +3188,10 @@ weston_output_repaint(struct weston_output *output, void *repaint_data)
 	}
 
 	TL_POINT(ec, "core_repaint_posted", TLP_OUTPUT(output), TLP_END);
+#ifdef QCOM_BSP
+	if (traced)
+		output_trace(output, "wl_repaint", 0, NULL);
+#endif
 
 	return r;
 }
@@ -3172,6 +3391,33 @@ weston_output_finish_frame(struct weston_output *output,
 		assert(timespec_sub_to_nsec(stamp, &output->frame_time) >= 0);
 	else
 		assert(presented_flags & WP_PRESENTATION_FEEDBACK_INVALID);
+
+#ifdef QCOM_BSP
+	if (commit_trace_enabled()) {
+		char event[96] = "";
+		int kind = 0;
+
+		if (!stamp)
+			kind = FRAME_DONE_TRACE_RESTART_NOW;
+		else if (presented_flags & WP_PRESENTATION_FEEDBACK_INVALID)
+			kind = FRAME_DONE_TRACE_RESTART;
+		else
+			kind = FRAME_DONE_TRACE_COMPLETE;
+
+		if (stamp)
+			snprintf(event, sizeof event, "%s, stamp %ld.%06ld",
+				 kind == FRAME_DONE_TRACE_RESTART ?
+				 "repaint loop restart, locked to vblank" :
+				 "frame complete",
+				 (long) stamp->tv_sec, stamp->tv_nsec / 1000);
+		else
+			snprintf(event, sizeof event,
+				 "repaint loop restart, immediate");
+
+		output_trace(output, "wl_frame_done", kind, event);
+		output_trace(output, "wl_frame_done", 0, NULL);
+	}
+#endif
 
 	weston_compositor_read_presentation_clock(compositor, &now);
 
@@ -3827,6 +4073,11 @@ weston_surface_commit_state(struct weston_surface *surface,
 		/* zwp_surface_synchronization_v1.get_release */
 		weston_buffer_release_move(&surface->buffer_release_ref,
 					   &state->buffer_release_ref);
+#ifdef QCOM_BSP
+		if (surface->buffer_release_ref.buffer_release)
+			trace_owner_stamp(&surface->buffer_release_ref.buffer_release->trace_owner,
+					  surface->resource);
+#endif
 		weston_surface_attach(surface, state->buffer);
 	}
 	weston_surface_state_set_buffer(state, NULL);
@@ -3923,8 +4174,76 @@ static void
 weston_subsurface_parent_commit(struct weston_subsurface *sub,
 				int parent_is_synchronized);
 
+#ifdef QCOM_BSP
+static void
+surface_commit_trace_begin(struct weston_surface *surface,
+			   struct wl_client *client,
+			   struct wl_resource *resource,
+			   char *track, size_t track_len)
+{
+	struct weston_buffer *buffer = surface->pending.buffer;
+	struct timespec now = {};
+	int kind = 0;
+	pid_t pid = 0;
+
+	wl_client_get_credentials(client, &pid, NULL, NULL);
+
+	snprintf(track, track_len, "wl_commit_%u_%u",
+		 (uint32_t) pid, wl_resource_get_id(resource));
+
+	if (buffer)
+		kind = COMMIT_TRACE_BUFFER;
+	else if (surface->pending.newly_attached)
+		kind = COMMIT_TRACE_UNMAP;
+	else
+		kind = COMMIT_TRACE_NO_BUFFER;
+
+	commit_trace_counter(track, kind);
+
+	if (!weston_log_scope_is_enabled(commit_trace_scope))
+		return;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+
+	weston_log_scope_printf(commit_trace_scope,
+				"[%10ld.%06ld] pid %u surface %u role %s "
+				"buffer %s damage %s\n", (long) now.tv_sec,
+				now.tv_nsec / 1000, (uint32_t) pid,
+				wl_resource_get_id(resource),
+				surface->role_name ? surface->role_name : "none",
+				kind == COMMIT_TRACE_BUFFER ? "new" :
+				kind == COMMIT_TRACE_UNMAP ? "unmap" : "none",
+				pixman_region32_not_empty(&surface->pending.damage_surface) ||
+				pixman_region32_not_empty(&surface->pending.damage_buffer) ?
+				"yes" : "none");
+}
+
+static void
+surface_commit_internal(struct wl_client *client, struct wl_resource *resource);
+
 static void
 surface_commit(struct wl_client *client, struct wl_resource *resource)
+{
+	struct weston_surface *surface = wl_resource_get_user_data(resource);
+	bool traced = commit_trace_enabled();
+	char track[64] = "";
+
+	if (traced)
+		surface_commit_trace_begin(surface, client, resource,
+					   track, sizeof track);
+
+	surface_commit_internal(client, resource);
+
+	if (track[0])
+		commit_trace_counter(track, 0);
+}
+
+static void
+surface_commit_internal(struct wl_client *client, struct wl_resource *resource)
+#else
+static void
+surface_commit(struct wl_client *client, struct wl_resource *resource)
+#endif /* QCOM_BSP */
 {
 	struct weston_surface *surface = wl_resource_get_user_data(resource);
 	struct weston_subsurface *sub = weston_surface_to_subsurface(surface);
@@ -7717,6 +8036,9 @@ weston_compositor_create(struct wl_display *display,
 {
 	struct weston_compositor *ec;
 	struct wl_event_loop *loop;
+#ifdef QCOM_BSP
+	const char *env = NULL;
+#endif
 
 	if (!log_ctx)
 		return NULL;
@@ -7831,6 +8153,24 @@ weston_compositor_create(struct wl_display *display,
 						weston_timeline_create_subscription,
 						weston_timeline_destroy_subscription,
 						ec);
+
+#ifdef QCOM_BSP
+	commit_trace_scope =
+		weston_compositor_add_log_scope(ec, "surface-commit",
+						"wl_surface.commit and buffer "
+						"release of every client and "
+						"output repaints, also emitted "
+						"as ftrace markers\n",
+						surface_commit_trace_new_subscription,
+						NULL, ec);
+
+	env = getenv("WESTON_SURFACE_COMMIT_TRACE");
+	if (env && env[0] && strcmp(env, "0") != 0) {
+		commit_trace_forced = true;
+		commit_trace_marker_open();
+	}
+#endif
+
 	return ec;
 
 fail:
@@ -8236,6 +8576,12 @@ weston_compositor_destroy(struct weston_compositor *compositor)
 
 	weston_log_scope_destroy(compositor->timeline);
 	compositor->timeline = NULL;
+
+#ifdef QCOM_BSP
+	weston_log_scope_destroy(commit_trace_scope);
+	commit_trace_scope = NULL;
+	commit_trace_marker_close();
+#endif
 
 	if (compositor->default_dmabuf_feedback) {
 		weston_dmabuf_feedback_destroy(compositor->default_dmabuf_feedback);
