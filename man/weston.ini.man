@@ -142,10 +142,10 @@ refresh rate.
 .TP 7
 .BI "texture-compression="rate
 Enable fixed-rate (i.e. lossy) texture compression if supported by the
-renderer and driver. The default value of "none" will disable lossy
-compression. A value of "default" will allow the driver to choose a rate it
-considers appropriate. A value between 1 and 12 will instruct the driver to
-use that rate if supported.
+renderer and driver. The default value of \fBnone\fR will disable lossy
+compression. A value of \fBdefault\fR will allow the driver to choose a rate it
+considers appropriate. A value between \fB1bpc\fR and \fB\12bpc\fR will instruct the
+driver to use that rate if supported.
 .TP 7
 .BI "idle-time="seconds
 sets Weston's idle timeout in seconds. This idle timeout is the time
