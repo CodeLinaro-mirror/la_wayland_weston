@@ -38,6 +38,11 @@
 #include "tests/test-config.h"
 #include "xdg-client-helper.h"
 
+struct popup_position {
+	bool configured;
+	int32_t x;
+	int32_t y;
+};
 
 static enum test_result_code
 fixture_setup(struct weston_test_harness *harness)
@@ -241,6 +246,81 @@ remap_after_unmap_gets_configure(struct wet_testsuite_data *suite_data)
 	return RESULT_OK;
 }
 
+static void
+handle_popup_configure(void *data, struct xdg_popup *popup,
+		       int32_t x, int32_t y, int32_t width, int32_t height)
+{
+	struct popup_position *position = data;
+
+	position->configured = true;
+	position->x = x;
+	position->y = y;
+}
+
+static void
+handle_popup_done(void *data, struct xdg_popup *popup)
+{
+}
+
+static void
+handle_popup_repositioned(void *data, struct xdg_popup *popup,
+			  uint32_t token)
+{
+}
+
+static const struct xdg_popup_listener popup_listener = {
+	.configure = handle_popup_configure,
+	.popup_done = handle_popup_done,
+	.repositioned = handle_popup_repositioned,
+};
+
+static enum test_result_code
+popup_slides_against_parent_geometry(struct wet_testsuite_data *suite_data)
+{
+	struct xdg_client *xdg_client = create_xdg_client();
+	struct xdg_surface_data *parent = create_xdg_surface(xdg_client);
+	struct xdg_surface_data *popup = create_xdg_surface(xdg_client);
+	struct xdg_positioner *positioner;
+	struct popup_position position = { 0 };
+
+	xdg_surface_make_toplevel(parent, "weston.test", "parent");
+	xdg_surface_wait_configure(parent);
+	xdg_surface_set_window_geometry(parent->xdg_surface, 0, 40,
+					DEFAULT_WINDOW_SIZE,
+					DEFAULT_WINDOW_SIZE - 40);
+	xdg_surface_commit_solid(parent, 255, 0, 0);
+	client_roundtrip(xdg_client->client);
+
+	positioner = xdg_wm_base_create_positioner(xdg_client->xdg_wm_base);
+	xdg_positioner_set_size(positioner, 50, 235);
+	xdg_positioner_set_anchor_rect(positioner, 0, 0, 10, 10);
+	xdg_positioner_set_anchor(positioner,
+				  XDG_POSITIONER_ANCHOR_BOTTOM_LEFT);
+	xdg_positioner_set_gravity(positioner,
+				   XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+	xdg_positioner_set_constraint_adjustment(positioner,
+		XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+
+	popup->xdg_popup = xdg_surface_get_popup(popup->xdg_surface,
+						 parent->xdg_surface,
+						 positioner);
+	xdg_positioner_destroy(positioner);
+	xdg_popup_add_listener(popup->xdg_popup, &popup_listener, &position);
+	wl_surface_commit(popup->surface->wl_surface);
+	client_roundtrip(xdg_client->client);
+	client_roundtrip(xdg_client->client);
+
+	test_assert_true(position.configured);
+	test_assert_s32_eq(position.y, 5);
+
+	xdg_popup_destroy(popup->xdg_popup);
+	destroy_xdg_surface(popup);
+	destroy_xdg_surface(parent);
+	xdg_client_destroy(xdg_client);
+
+	return RESULT_OK;
+}
+
 DECLARE_TEST_LIST(
 	TESTFN(initial_commit_without_a_buffer),
 	TESTFN(initial_commit_with_a_buffer),
@@ -249,4 +329,5 @@ DECLARE_TEST_LIST(
 	TESTFN(initial_commit_without_a_buffer_subsurface),
 	TESTFN(defunct_surfaces),
 	TESTFN(remap_after_unmap_gets_configure),
+	TESTFN(popup_slides_against_parent_geometry),
 );
