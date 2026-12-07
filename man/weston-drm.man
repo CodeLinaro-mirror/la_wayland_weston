@@ -177,35 +177,6 @@ around sink hardware (e.g. monitor) limitations. The default is 16 which is
 practically unlimited. If you need to work around hardware issues, try a lower
 value like 8. A value of 0 means that the current max bpc will be reprogrammed.
 
-.SS Section remote-output
-.TP
-\fBname\fR=\fIname\fR
-Specify unique name for the output.
-.TP
-\fBmode\fR=\fImode\fR
-Specify the video mode for the output. The argument
-.I mode
-is a resolution setting, such as:
-.TP
-\fBmode\fR=\fIwidthxheight\fR
-.TP
-\fBmode\fR=\fIwidthxheight@refresh_rate
-If refresh_rate is not specified it will default to a 60Hz.
-.TP
-\fBhost\fR=\fIhost\fR
-Specify the host name or IP Address that the remote output will be
-transmitted to.
-.TP
-\fBport\fR=\fIport\fR
-Specify the port number to transmit the remote output to. Usable port range
-is 1-65533.
-.TP
-\fBgst-pipeline\fR=\fIpipeline\fR
-Specify the gstreamer pipeline. It is necessary that source is appsrc,
-its name is "src", and sink name is "sink" in
-.I pipeline\fR.
-Ignore port and host configuration if the gst-pipeline is specified.
-
 .
 .\" ***************************************************************
 .SH OPTIONS
