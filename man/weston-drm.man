@@ -177,6 +177,11 @@ around sink hardware (e.g. monitor) limitations. The default is 16 which is
 practically unlimited. If you need to work around hardware issues, try a lower
 value like 8. A value of 0 means that the current max bpc will be reprogrammed.
 
+.TP
+\fBsurface-compression\fR=\fI{none,default,2bpc,3bpc,4bpc,5bpc,6bpc,7bpc,8bpc,9bpc,10bpc,11bpc,12bpc}\fR
+Specify a specific-rate compression. This enables support for a fixed-rate
+compression for composition output when using the GBM allocator.
+
 .
 .\" ***************************************************************
 .SH OPTIONS
