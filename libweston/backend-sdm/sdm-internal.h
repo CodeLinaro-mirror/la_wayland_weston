@@ -292,6 +292,12 @@ struct drm_output {
 	int current_image;
 	pixman_region32_t previous_damage;
 
+	/* pixman (CPU) rendering: GBM bos mapped for the CPU, one
+	 * renderbuffer on each */
+	weston_renderbuffer_t renderbuffer[2];
+	void *bo_map[2];
+	const struct pixel_format_info *pixman_format;
+
 	struct vaapi_recorder *recorder;
 	struct wl_listener recorder_frame_listener;
 
@@ -484,6 +490,18 @@ drm_output_fini_egl(struct drm_output *output);
 struct drm_fb *
 drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage);
 
+int
+init_pixman(struct drm_backend *b);
+
+int
+drm_output_init_pixman(struct drm_output *output, struct drm_backend *b);
+
+void
+drm_output_fini_pixman(struct drm_output *output);
+
+struct drm_fb *
+drm_output_render_pixman(struct drm_output *output, pixman_region32_t *damage);
+
 #else
 inline static int
 init_egl(struct drm_backend *b)
@@ -505,6 +523,30 @@ drm_output_fini_egl(struct drm_output *output)
 
 inline static struct drm_fb *
 drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage)
+{
+	return NULL;
+}
+
+inline static int
+init_pixman(struct drm_backend *b)
+{
+	weston_log("Compiled without GBM support\n");
+	return -1;
+}
+
+inline static int
+drm_output_init_pixman(struct drm_output *output, struct drm_backend *b)
+{
+	return -1;
+}
+
+inline static void
+drm_output_fini_pixman(struct drm_output *output)
+{
+}
+
+inline static struct drm_fb *
+drm_output_render_pixman(struct drm_output *output, pixman_region32_t *damage)
 {
 	return NULL;
 }

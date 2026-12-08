@@ -42,6 +42,7 @@
 #include <string.h>
 #include <dlfcn.h>
 
+#include <gbm_priv.h>
 #include "sdm-internal.h"
 #include "pixman-renderer.h"
 #include "pixel-formats.h"
@@ -214,4 +215,188 @@ drm_output_render_gl(struct drm_output *output, pixman_region32_t *damage)
 	ret->gbm_surface = output->gbm_surface;
 
 	return ret;
+}
+
+/* CPU (pixman) rendering, used when there is no GPU (no /dev/kgsl-3d0) or
+ * when pixman is asked for. The render target is a GBM bo mapped for the CPU:
+ * SDM needs its dma-buf fd to scan it out, so a plain dumb buffer is not
+ * enough. */
+
+int
+init_pixman(struct drm_backend *b)
+{
+	b->gbm = create_gbm_device(b->drm.fd);
+	if (!b->gbm)
+		return -1;
+
+	if (weston_compositor_init_renderer(b->compositor,
+					    WESTON_RENDERER_PIXMAN, NULL) < 0) {
+		gbm_device_destroy(b->gbm);
+		b->gbm = NULL;
+		return -1;
+	}
+
+	return 0;
+}
+
+static bool
+drm_output_pixman_rb_discarded(weston_renderbuffer_t rb, void *data);
+
+static void
+drm_output_pixman_buffer_destroy(struct drm_output *output, unsigned int i)
+{
+	const struct weston_renderer *renderer =
+		output->base.compositor->renderer;
+
+	if (output->renderbuffer[i])
+		renderer->destroy_renderbuffer(output->renderbuffer[i]);
+	output->renderbuffer[i] = NULL;
+
+	if (output->dumb_bo[i]) {
+		if (output->bo_map[i])
+			gbm_perform(GBM_PERFORM_CPU_UNMAP_FOR_BO,
+				    output->dumb_bo[i]);
+		gbm_bo_destroy(output->dumb_bo[i]);
+	}
+	output->bo_map[i] = NULL;
+	output->dumb_bo[i] = NULL;
+}
+
+static int
+drm_output_pixman_buffer_create(struct drm_output *output,
+				struct drm_backend *b, unsigned int i)
+{
+	const struct weston_renderer *renderer =
+		output->base.compositor->renderer;
+	const struct weston_mode *mode = output->base.current_mode;
+	uint8_t *map = NULL;
+	int stride;
+	int ret;
+
+	output->dumb_bo[i] = gbm_bo_create(b->gbm, mode->width, mode->height,
+					   output->pixman_format->format,
+					   output->gbm_bo_flags);
+	if (!output->dumb_bo[i]) {
+		weston_log("pixman: failed to create gbm bo\n");
+		return -1;
+	}
+
+	ret = gbm_perform(GBM_PERFORM_CPU_MAP_FOR_BO, output->dumb_bo[i], &map);
+	if (ret != GBM_ERROR_NONE || !map) {
+		weston_log("pixman: gbm bo map failed with ret = %d\n", ret);
+		goto err;
+	}
+	output->bo_map[i] = map;
+	stride = gbm_bo_get_stride(output->dumb_bo[i]);
+
+	output->renderbuffer[i] =
+		renderer->create_renderbuffer(&output->base,
+					      output->pixman_format, map,
+					      stride,
+					      drm_output_pixman_rb_discarded,
+					      output);
+	if (!output->renderbuffer[i]) {
+		weston_log("pixman: failed to create renderbuffer\n");
+		goto err;
+	}
+
+	return 0;
+
+err:
+	drm_output_pixman_buffer_destroy(output, i);
+	return -1;
+}
+
+/* The renderer drops a renderbuffer, e.g. when the output is resized:
+ * build a new bo and renderbuffer in its place */
+static bool
+drm_output_pixman_rb_discarded(weston_renderbuffer_t rb, void *data)
+{
+	struct drm_output *output = data;
+	struct drm_backend *b = output->backend;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_LENGTH(output->renderbuffer); i++) {
+		if (rb != output->renderbuffer[i])
+			continue;
+
+		drm_output_pixman_buffer_destroy(output, i);
+		if (drm_output_pixman_buffer_create(output, b, i) < 0)
+			break;
+		return true;
+	}
+
+	weston_log("failed to reload pixman gbm and render buffers\n");
+	return false;
+}
+
+int
+drm_output_init_pixman(struct drm_output *output, struct drm_backend *b)
+{
+	const struct weston_renderer *renderer = b->compositor->renderer;
+	const struct weston_mode *mode = output->base.current_mode;
+	struct pixman_renderer_output_options options = {
+		.use_shadow = b->use_pixman_shadow,
+		.fb_size = { mode->width, mode->height },
+	};
+	unsigned int i;
+
+	output->pixman_format = pixel_format_get_info(output->gbm_format);
+	if (!output->pixman_format || !output->pixman_format->pixman_format) {
+		weston_log("Error: gbm format 0x%x unsupported by Pixman, "
+			   "output '%s'.\n", output->gbm_format,
+			   output->base.name);
+		return -1;
+	}
+	options.format = output->pixman_format;
+
+	if (renderer->pixman->output_create(&output->base, &options) < 0)
+		return -1;
+
+	for (i = 0; i < ARRAY_LENGTH(output->renderbuffer); i++) {
+		if (drm_output_pixman_buffer_create(output, b, i) < 0)
+			goto err;
+	}
+
+	weston_log("SDM: output %s uses pixman, %s shadow framebuffer.\n",
+		   output->base.name,
+		   b->use_pixman_shadow ? "with" : "without");
+
+	return 0;
+
+err:
+	for (i = 0; i < ARRAY_LENGTH(output->renderbuffer); i++)
+		drm_output_pixman_buffer_destroy(output, i);
+	renderer->pixman->output_destroy(&output->base);
+
+	return -1;
+}
+
+void
+drm_output_fini_pixman(struct drm_output *output)
+{
+	const struct weston_renderer *renderer =
+		output->base.compositor->renderer;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_LENGTH(output->renderbuffer); i++)
+		drm_output_pixman_buffer_destroy(output, i);
+
+	renderer->pixman->output_destroy(&output->base);
+}
+
+struct drm_fb *
+drm_output_render_pixman(struct drm_output *output, pixman_region32_t *damage)
+{
+	struct drm_backend *b = to_drm_backend(output->base.compositor);
+	struct weston_compositor *ec = output->base.compositor;
+	weston_renderbuffer_t rb;
+
+	output->current_image ^= 1;
+
+	rb = output->renderbuffer[output->current_image];
+	ec->renderer->repaint_output(&output->base, damage, rb);
+
+	return drm_fb_get_from_bo(output->dumb_bo[output->current_image], b,
+				  true, BUFFER_PIXMAN_GBM);
 }

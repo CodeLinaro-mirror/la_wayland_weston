@@ -354,12 +354,33 @@ drm_output_update_complete(struct drm_output *output, uint32_t flags,
 
 }
 
+static int
+drm_output_init_renderer(struct drm_output *output, struct drm_backend *b)
+{
+	if (b->use_pixman)
+		return drm_output_init_pixman(output, b);
+
+	return drm_output_init_egl(output, b);
+}
+
+static void
+drm_output_fini_renderer(struct drm_output *output)
+{
+	if (output->backend->use_pixman)
+		drm_output_fini_pixman(output);
+	else
+		drm_output_fini_egl(output);
+}
+
 static void
 drm_output_render(struct drm_output *output, pixman_region32_t *damage)
 {
 	struct drm_fb *fb;
 
-	fb = drm_output_render_gl(output, damage);
+	if (output->backend->use_pixman)
+		fb = drm_output_render_pixman(output, damage);
+	else
+		fb = drm_output_render_gl(output, damage);
 	if (!fb) {
 		output->next_fb = NULL;
 		weston_log("ERROR: No repaint framebuffer, \
@@ -610,9 +631,9 @@ drm_output_switch_mode(struct weston_output *output_base, struct weston_mode *mo
 	 */
 	b->state_invalid = true;
 
-	drm_output_fini_egl(output);
-	if (drm_output_init_egl(output, b) < 0) {
-		weston_log("failed to init output egl state with "
+	drm_output_fini_renderer(output);
+	if (drm_output_init_renderer(output, b) < 0) {
+		weston_log("failed to init output renderer state with "
 			   "new mode");
 		return -1;
 	}
@@ -793,8 +814,8 @@ drm_output_enable(struct weston_output *base)
 		drm_output_pageflip_timer_create(output);
 	}
 
-	if (drm_output_init_egl(output, b) < 0) {
-		weston_log("Failed to init output gl state\n");
+	if (drm_output_init_renderer(output, b) < 0) {
+		weston_log("Failed to init output renderer state\n");
 		return -1;
 	}
 
@@ -821,7 +842,7 @@ drm_output_deinit(struct weston_output *base)
 {
 	struct drm_output *output = to_drm_output(base);
 
-	drm_output_fini_egl(output);
+	drm_output_fini_renderer(output);
 }
 
 static void
@@ -1659,12 +1680,17 @@ drm_backend_create(struct weston_compositor *compositor,
 			goto err_compositor;
 	}
 
-	if (config->renderer == WESTON_RENDERER_PIXMAN || !is_gpu_available) {
-		/* The pixman path was tied to the Weston 10 renderer API and
-		 * is not carried over to the Weston 15 port. */
-		weston_log("fatal: SDM backend needs the GL renderer\n");
-		goto err_compositor;
+	/* CPU rendering with pixman when asked for, and as the fallback when
+	 * there is no GPU. SDM overlay planes are still used for the layers
+	 * it can take; the rest is composed on the CPU. */
+	if (config->renderer == WESTON_RENDERER_PIXMAN) {
+		b->use_pixman = true;
+	} else if (!is_gpu_available) {
+		weston_log("no GPU (/dev/kgsl-3d0), using the pixman "
+			   "renderer\n");
+		b->use_pixman = true;
 	}
+	b->use_pixman_shadow = true;
 
 	compositor->launcher = weston_launcher_connect(compositor,
 						       seat_id, true);
@@ -1712,7 +1738,12 @@ drm_backend_create(struct weston_compositor *compositor,
 	if (init_kms_caps(b) < 0)
 		goto err_udev_dev;
 
-	if (init_egl(b) < 0) {
+	if (b->use_pixman) {
+		if (init_pixman(b) < 0) {
+			weston_log("failed to initialize pixman renderer\n");
+			goto err_udev_dev;
+		}
+	} else if (init_egl(b) < 0) {
 		weston_log("failed to initialize egl\n");
 		goto err_udev_dev;
 	}
@@ -1774,7 +1805,7 @@ drm_backend_create(struct weston_compositor *compositor,
 					    planes_binding, b);
 
 	/* begin SDM initialization */
-	int rc = CreateCore(false);
+	int rc = CreateCore(b->use_pixman);
 	if (rc != 0) {
 		weston_log("Creating SDM core failed");
 		goto err_udev_input;
