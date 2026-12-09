@@ -312,11 +312,9 @@ struct drm_output {
 
 	int vblank_ev_fd;
 	struct wl_event_source *vblank_ev_source;
-	struct {
-		unsigned int frame;
-		unsigned int sec;
-		unsigned int usec;
-	} last_vblank;
+
+	int64_t last_vblank_ns;
+	uint64_t last_vblank_seq;
 
 	bool virtual_output;
 
@@ -404,7 +402,7 @@ void
 drm_output_update_msc(struct drm_output *output, unsigned int seq);
 void
 drm_output_update_complete(struct drm_output *output, uint32_t flags,
-			   unsigned int sec, unsigned int usec);
+			   int64_t vblank_ns);
 int
 on_drm_input(int fd, uint32_t mask, void *data);
 

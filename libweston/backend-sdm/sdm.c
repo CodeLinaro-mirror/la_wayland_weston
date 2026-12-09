@@ -98,8 +98,8 @@ vblank_handler(int display_id, int64_t timestamp, void *data)
 	struct drm_output *output = (struct drm_output *) data;
 	uint64_t v = 1;
 
-	output->last_vblank.sec = timestamp / 1000000000LL;
-	output->last_vblank.usec = (timestamp % 1000000000LL) / 1000;
+	__atomic_add_fetch(&output->last_vblank_seq, 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&output->last_vblank_ns, timestamp, __ATOMIC_RELEASE);
 
 	write(output->vblank_ev_fd, &v, sizeof v);
 }
@@ -121,7 +121,6 @@ on_vblank(int fd, uint32_t mask, void *data)
 		return -1;
 
 	struct drm_backend *b = to_drm_backend(output->base.compositor);;
-	unsigned int sec, usec;
 	uint64_t v = 0;
 
 	read(fd, &v, sizeof(v));
@@ -131,14 +130,19 @@ on_vblank(int fd, uint32_t mask, void *data)
 			 WP_PRESENTATION_FEEDBACK_KIND_HW_CLOCK;
 
 	if (output->atomic_complete_pending) {
-		drm_output_update_msc(output, output->last_vblank.frame);
+		int64_t vblank_ns =
+			__atomic_load_n(&output->last_vblank_ns,
+					__ATOMIC_ACQUIRE);
+		uint64_t vblank_seq =
+			__atomic_load_n(&output->last_vblank_seq,
+					__ATOMIC_RELAXED);
+
+		drm_output_update_msc(output, (unsigned int) vblank_seq);
 		output->atomic_complete_pending = false;
 
 		assert(b->atomic_modeset);
 
-		usec = output->last_vblank.usec;
-		sec = output->last_vblank.sec;
-		drm_output_update_complete(output, flags, sec, usec);
+		drm_output_update_complete(output, flags, vblank_ns);
 		if (output->first_cycle) {
 			weston_output_damage(output);
 		}
@@ -256,7 +260,7 @@ drm_output_destroy(struct weston_output *output_base);
  */
 void
 drm_output_update_complete(struct drm_output *output, uint32_t flags,
-			   unsigned int sec, unsigned int usec)
+			   int64_t vblank_ns)
 {
 	struct timespec ts;
 	struct sdm_layer *sdm_layer, *tmp_layer;
@@ -287,8 +291,7 @@ drm_output_update_complete(struct drm_output *output, uint32_t flags,
 		}
 	}
 
-	ts.tv_sec = sec;
-	ts.tv_nsec = usec * 1000;
+	timespec_from_nsec(&ts, vblank_ns);
 
 	if (output->base.repaint_status == REPAINT_AWAITING_COMPLETION)
 		weston_output_finish_frame(&output->base, &ts, flags);
@@ -423,15 +426,69 @@ drm_output_repaint(struct weston_output *output_base,
 	return 0;
 }
 
+/**
+ * Re-enter the repaint loop, keeping the vblank phase
+ *
+ * Report the latest vblank to the core so the next repaint is scheduled
+ * relative to it, honouring the repaint window. Fall back to a NULL stamp,
+ * i.e. an immediate repaint, when no recent vblank is available or this
+ * period's repaint deadline has already passed.
+ */
 static int
 drm_output_start_repaint_loop(struct weston_output *output_base)
 {
 	struct drm_output *output = to_drm_output(output_base);
+	struct timespec vblank, now;
+	int64_t vblank_ns;
 
 	if (output->disable_pending || output->destroy_pending)
 		return 0;
 
-	//SDM will handle vblank. Finish frame immediately.
+	/* millihz_to_nsec() below would divide by zero */
+	if (!output_base->current_mode ||
+	    output_base->current_mode->refresh == 0)
+		goto finish_frame;
+
+	/* weston_output_finish_frame(stamp, INVALID) asserts that this list
+	 * is empty; it can only be left over by a failed repaint. */
+	if (!wl_list_empty(&output_base->feedback_list))
+		goto finish_frame;
+
+	vblank_ns = __atomic_load_n(&output->last_vblank_ns, __ATOMIC_ACQUIRE);
+	if (vblank_ns <= 0)
+		goto finish_frame;
+
+	timespec_from_nsec(&vblank, vblank_ns);
+	weston_compositor_read_presentation_clock(output_base->compositor,
+						  &now);
+
+	/* Older than one refresh: vsync has stopped, no phase to lock on to. */
+	if (timespec_sub_to_nsec(&now, &vblank) >=
+	    millihz_to_nsec(output_base->current_mode->refresh))
+		goto finish_frame;
+
+	/* This period's repaint deadline has passed: repaint at once as
+	 * before. Waiting a whole period lets the next frame of a free-running
+	 * source replace this one in the same window. */
+	if (timespec_sub_to_nsec(&now, &vblank) >
+	    millihz_to_nsec(output_base->current_mode->refresh) -
+	    (int64_t) output_base->compositor->repaint_msec * 1000000)
+		goto finish_frame;
+
+	/* weston_output_finish_frame() asserts that stamps go forwards. */
+	if (timespec_sub_to_nsec(&vblank, &output_base->frame_time) < 0)
+		goto finish_frame;
+
+	/* No hardware vblank on a virtual output. */
+	if (is_virtual_output(output->display_id))
+		goto finish_frame;
+
+	weston_output_finish_frame(output_base, &vblank,
+				   WP_PRESENTATION_FEEDBACK_INVALID);
+	return 0;
+
+finish_frame:
+	/* No usable vblank: repaint as soon as possible. */
 	weston_output_finish_frame(output_base, NULL,
 				   WP_PRESENTATION_FEEDBACK_INVALID);
 	return 0;
@@ -1711,7 +1768,7 @@ drm_backend_create(struct weston_compositor *compositor,
 	b->pageflip_timeout = config->pageflip_timeout;
 	b->use_pixman_shadow = config->use_pixman_shadow;
 
-	b->debug = weston_compositor_add_log_scope(compositor->weston_log_ctx,
+	b->debug = weston_compositor_add_log_scope(compositor,
 						   "drm-backend",
 						   "Debug messages from DRM/KMS backend\n",
 						    NULL, NULL, NULL);
@@ -1995,8 +2052,9 @@ virtual_vblank(struct weston_output *base)
 
 	weston_compositor_read_presentation_clock(base->compositor, &ts);
 
-	output->last_vblank.sec = ts.tv_sec;
-	output->last_vblank.usec = ts.tv_nsec / 1000;
+	__atomic_add_fetch(&output->last_vblank_seq, 1, __ATOMIC_RELAXED);
+	__atomic_store_n(&output->last_vblank_ns, timespec_to_nsec(&ts),
+			 __ATOMIC_RELEASE);
 
 	write(output->vblank_ev_fd, &v, sizeof v);
 }
