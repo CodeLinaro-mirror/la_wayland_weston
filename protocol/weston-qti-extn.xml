@@ -34,7 +34,7 @@
     SPDX-License-Identifier: BSD-3-Clause-Clear
   </copyright>
 
-  <interface name="weston_qti_extn" version="1">
+  <interface name="weston_qti_extn" version="2">
     <description summary="Qualcomm Technologies, Inc extension">
     This interface used to create several customized apis.
     </description>
@@ -71,6 +71,17 @@
       </description>
       <arg name="output_name" type="string" summary="output name"/>
       <arg name="brightness_value" type="uint" summary="sets the brightness value"/>
+    </request>
+
+    <request name="set_output_transform" since="2">
+      <description summary="set output transform by output name">
+        Rotate or flip the selected display at runtime. The value follows
+        wl_output.transform: 0 normal, 1 90, 2 180, 3 270, 4-7 flipped
+        variants. Unknown outputs and out-of-range values are ignored and
+        logged by the compositor.
+      </description>
+      <arg name="output_name" type="string" summary="output name"/>
+      <arg name="transform" type="uint" summary="wl_output.transform value"/>
     </request>
 
   </interface>
