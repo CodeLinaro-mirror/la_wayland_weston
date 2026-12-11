@@ -481,8 +481,7 @@ paint_node_update_early(struct weston_paint_node *pnode)
 			pnode->view->layer_link.layer == &compositor->cursor_layer;
 
 	pnode->output->paint_node_changes |= pnode->status;
-	pnode->status &= ~(WESTON_PAINT_NODE_VIEW_DIRTY | \
-			   WESTON_PAINT_NODE_OUTPUT_DIRTY |
+	pnode->status &= ~(WESTON_PAINT_NODE_OUTPUT_DIRTY |
 			   WESTON_PAINT_NODE_BUFFER_DIRTY |
 			   WESTON_PAINT_NODE_BUFFER_PARAMS_DIRTY |
 			   WESTON_PAINT_NODE_RATE_DIRTY);
@@ -550,7 +549,7 @@ paint_node_update_late(struct weston_paint_node *pnode)
 			  ("need_hole", pnode->need_hole));
 	struct weston_surface *surf = pnode->surface;
 	struct weston_buffer *buffer = surf->buffer_ref.buffer;
-	bool vis_dirty = pnode->status & WESTON_PAINT_NODE_VISIBILITY_DIRTY;
+	bool view_dirty = pnode->status & WESTON_PAINT_NODE_VIEW_DIRTY;
 	bool plane_dirty = pnode->status & WESTON_PAINT_NODE_PLANE_DIRTY;
 	bool prot_dirty = pnode->status & WESTON_PAINT_NODE_PROTECTION_DIRTY;
 
@@ -562,18 +561,15 @@ paint_node_update_late(struct weston_paint_node *pnode)
 	 * On a plane change, we need to damage below now before
 	 * we update visibility.
 	 */
-	if (vis_dirty || plane_dirty)
+	if (view_dirty || plane_dirty)
 		paint_node_damage_below(pnode, &pnode->visible_previous);
 
 	paint_node_update_view_visibility_mask(pnode);
 
-	/* If our visible region was dirty, we should damage the entire
-	 * new visible region to ensure a redraw of our content.
-	 *
-	 * If we changed planes, we need full visible region damage
-	 * on the new plane now that visibility is updated.
+	/* On a plane change, or view change, we need to damage where the paint
+	 * node is going to be.
 	 */
-	if (pnode->plane && (vis_dirty || plane_dirty || prot_dirty))
+	if ((pnode->plane && (plane_dirty || prot_dirty)) || view_dirty)
 		pixman_region32_copy(&pnode->damage, &pnode->visible);
 
 	if (plane_dirty) {
@@ -604,6 +600,7 @@ paint_node_update_late(struct weston_paint_node *pnode)
 	}
 
 	pnode->status &= ~(WESTON_PAINT_NODE_VISIBILITY_DIRTY |
+			   WESTON_PAINT_NODE_VIEW_DIRTY |
 			   WESTON_PAINT_NODE_PLANE_DIRTY |
 			   WESTON_PAINT_NODE_PROTECTION_DIRTY);
 
