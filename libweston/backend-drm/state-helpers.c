@@ -46,9 +46,8 @@ struct drm_plane_state *
 drm_plane_state_alloc(struct drm_output_state *state_output,
 		      struct drm_plane *plane)
 {
-	struct drm_plane_state *state = zalloc(sizeof(*state));
+	struct drm_plane_state *state = xzalloc(sizeof(*state));
 
-	assert(state);
 	state->output_state = state_output;
 	state->plane = plane;
 	state->handle = NULL;
@@ -325,9 +324,8 @@ drm_output_state_get_plane(struct drm_output_state *state_output,
 struct drm_output_state *
 drm_output_state_alloc(struct drm_output *output)
 {
-	struct drm_output_state *state = zalloc(sizeof(*state));
+	struct drm_output_state *state = xzalloc(sizeof(*state));
 
-	assert(state);
 	state->output = output;
 	state->dpms = WESTON_DPMS_OFF;
 	state->protection = WESTON_HDCP_DISABLE;
