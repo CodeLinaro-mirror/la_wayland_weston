@@ -39,6 +39,26 @@
 #include "shared/weston-drm-fourcc.h"
 #include "shared/xalloc.h"
 
+static uint32_t
+plane_enum_prop_init_value(struct drm_plane *plane,
+			   enum wdrm_plane_property prop,
+			   uint32_t default_val)
+{
+	const struct drm_property_info *info = &plane->props[prop];
+	uint32_t i;
+
+	if (info->prop_id == 0 || info->enum_values[default_val].valid)
+		return default_val;
+
+	for (i = 0; i < info->num_enum_values; i++) {
+		if (info->enum_values[i].valid)
+			return i;
+	}
+
+	/* Nothing supported, default is the best option. */
+	return default_val;
+}
+
 /**
  * Allocate a new, empty, plane state.
  */
@@ -59,10 +79,16 @@ drm_plane_state_alloc(struct drm_output_state *state_output,
 	state->alpha = (plane->alpha_max < DRM_PLANE_ALPHA_OPAQUE) ?
 		       plane->alpha_max : DRM_PLANE_ALPHA_OPAQUE;
 
-	state->blend_mode = WDRM_PLANE_BLEND_DEFAULT;
+	state->blend_mode =
+		plane_enum_prop_init_value(plane, WDRM_PLANE_BLEND,
+					   WDRM_PLANE_BLEND_DEFAULT);
 
-	state->color_encoding = WDRM_PLANE_COLOR_ENCODING_DEFAULT;
-	state->color_range = WDRM_PLANE_COLOR_RANGE_DEFAULT;
+	state->color_encoding =
+		plane_enum_prop_init_value(plane, WDRM_PLANE_COLOR_ENCODING,
+					   WDRM_PLANE_COLOR_ENCODING_DEFAULT);
+	state->color_range =
+		plane_enum_prop_init_value(plane, WDRM_PLANE_COLOR_RANGE,
+					   WDRM_PLANE_COLOR_RANGE_DEFAULT);
 
 	/* Here we only add the plane state to the desired link, and not
 	 * set the member. Having an output pointer set means that the
