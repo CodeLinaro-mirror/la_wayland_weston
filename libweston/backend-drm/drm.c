@@ -1518,8 +1518,6 @@ drm_plane_create(struct drm_device *device, const drmModePlane *kplane)
 	}
 
 	plane->device = device;
-	plane->state_cur = drm_plane_state_alloc(NULL, plane);
-	plane->state_cur->complete = true;
 	plane->possible_crtcs = kplane->possible_crtcs;
 	plane->plane_id = kplane->plane_id;
 	plane->crtc_id = kplane->crtc_id;
@@ -1576,6 +1574,13 @@ drm_plane_create(struct drm_device *device, const drmModePlane *kplane)
 
 	if (plane->type == WDRM_PLANE_TYPE__COUNT)
 		goto err_props;
+
+	/*
+	 * Init plane state only after setting plane->props and all plane
+	 * properties. Plane state depends on such info.
+	 */
+	plane->state_cur = drm_plane_state_alloc(NULL, plane);
+	plane->state_cur->complete = true;
 
 	weston_plane_init(&plane->base, compositor);
 
