@@ -110,6 +110,8 @@ dep_client_buffer = declare_dependency(
 		'client-buffer-util.c',
 		linux_dmabuf_unstable_v1_client_protocol_h,
 		linux_dmabuf_unstable_v1_protocol_c,
+		weston_restricted_buffer_client_protocol_h,
+		weston_restricted_buffer_protocol_c,
 	],
 	include_directories: public_inc,
 	dependencies: [ dep_libm, dep_libdrm_headers ]
