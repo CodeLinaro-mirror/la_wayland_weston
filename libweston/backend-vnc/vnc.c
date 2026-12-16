@@ -683,8 +683,8 @@ vnc_output_update_cursor(struct vnc_output *output)
 	nvnc_frame_unref(frame);
 }
 
-static void
-vnc_output_assign_cursor_plane(struct vnc_output *output)
+static struct weston_paint_node *
+vnc_output_get_cursor_pnode(struct vnc_output *output)
 {
 	struct weston_pointer *pointer;
 	struct weston_paint_node *pointer_pnode = NULL;
@@ -693,24 +693,22 @@ vnc_output_assign_cursor_plane(struct vnc_output *output)
 
 	pointer = vnc_output_get_pointer(output, &pointer_pnode);
 	if (!pointer)
-		return;
+		return NULL;
 
 	assert(pointer_pnode);
 
 	if (!weston_paint_node_has_valid_buffer(pointer_pnode))
-		return;
+		return NULL;
 
 	buffer = pointer_pnode->surface->buffer_ref.buffer;
 	if (buffer->type != WESTON_BUFFER_SHM)
-		return;
+		return NULL;
 
 	format = wl_shm_buffer_get_format(buffer->shm_buffer);
 	if (format != WL_SHM_FORMAT_ARGB8888)
-		return;
+		return NULL;
 
-	weston_paint_node_move_to_plane(pointer_pnode, &output->cursor_plane);
-
-	output->cursor_surface = pointer_pnode->surface;
+	return pointer_pnode;
 }
 
 static void
@@ -1132,18 +1130,27 @@ static void
 vnc_output_assign_planes(struct weston_output *base)
 {
 	struct vnc_output *output = to_vnc_output(base);
+	struct weston_paint_node *cursor_pnode = NULL;
+	struct weston_paint_node *pnode;
 
 	assert(output);
 
-	if (output->base.disable_planes)
-		return;
+	if (!output->base.disable_planes &&
+	    !wl_list_empty(&output->peers) &&
+	    vnc_clients_support_cursor(output))
+		cursor_pnode = vnc_output_get_cursor_pnode(output);
 
-	if (wl_list_empty(&output->peers))
-		return;
-
-	/* Update VNC cursor and move cursor view to plane */
-	if (vnc_clients_support_cursor(output))
-		vnc_output_assign_cursor_plane(output);
+	wl_list_for_each(pnode, &base->paint_node_z_order_list, z_order_link) {
+		if (pnode == cursor_pnode) {
+			weston_paint_node_move_to_plane(pnode,
+							&output->cursor_plane);
+			output->cursor_surface = pnode->surface;
+		} else {
+			weston_paint_node_move_to_plane(pnode,
+							&base->primary_plane);
+		}
+		pnode->psf_flags = 0;
+	}
 }
 
 static void
