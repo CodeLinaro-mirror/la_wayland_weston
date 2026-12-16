@@ -1005,7 +1005,7 @@ vnc_create_output(struct weston_backend *backend, const char *name)
 	output->base.attach_head = NULL;
 
 	output->backend = b;
-	output->use_dma = b->compositor->renderer->import_dmabuf != NULL;
+	output->use_dma = b->compositor->renderer->dmabuf_alloc != NULL;
 
 	weston_compositor_add_pending_output(&output->base, b->compositor);
 
