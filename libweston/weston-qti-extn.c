@@ -33,12 +33,14 @@
 */
 
 #include <assert.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <libweston/libweston.h>
 
 #include "weston-qti-extn-server-protocol.h"
 #include "libweston-internal.h"
+#include "backend.h"
 #include "weston-qti-extn.h"
 
 const struct weston_qti_extn_interface weston_qti_extn_impl = {
@@ -46,7 +48,8 @@ const struct weston_qti_extn_interface weston_qti_extn_impl = {
   power_on,
   power_off,
   set_output_state,
-  set_brightness
+  set_brightness,
+  set_output_transform
 };
 
 void power_on(struct wl_client *client, struct wl_resource *resource) {
@@ -108,12 +111,85 @@ void set_brightness(struct wl_client *client, struct wl_resource *resource,
   wl_list_for_each(output, &compositor->output_list, link) {
     if (output) {
       if (!strcmp(output->name, output_name)) {
-        output->set_backlight(output, brightness_value);
+        if (output->set_backlight)
+          output->set_backlight(output, brightness_value);
+        else
+          weston_log("set_brightness failed, output(%s) has no backlight\n",
+                     output->name);
         return;
       }
     }
   }
   weston_log("set_brightness failed, output not found!\n");
+}
+
+struct output_transform_req {
+  struct weston_compositor *compositor;
+  char *output_name;
+  uint32_t transform;
+};
+
+/* Idle callback: runs outside request dispatch and repaint. */
+static void apply_output_transform(void *data) {
+  struct output_transform_req *req = data;
+  struct weston_output *output, *found = NULL;
+
+  /* The output may be gone since the request. */
+  wl_list_for_each(output, &req->compositor->output_list, link) {
+    if (!strcmp(output->name, req->output_name)) {
+      found = output;
+      break;
+    }
+  }
+
+  if (!found || !found->enabled) {
+    weston_log("set_output_transform failed, output(%s) not found!\n",
+               req->output_name);
+  } else if (found->transform != req->transform) {
+    weston_output_set_transform(found, req->transform);
+    /* weston_output_set_transform() neither emits this nor repaints. */
+    wl_signal_emit(&req->compositor->output_resized_signal, found);
+    weston_output_damage(found);
+    weston_log("set output(%s) transform to %u\n", found->name, req->transform);
+  }
+
+  free(req->output_name);
+  free(req);
+}
+
+void set_output_transform(struct wl_client *client, struct wl_resource *resource,
+                          const char* output_name, uint32_t transform) {
+  struct weston_compositor *compositor;
+  struct output_transform_req *req;
+
+  compositor = wl_resource_get_user_data(resource);
+  if (compositor == NULL) {
+    weston_log("error: compositor not found\n");
+    return;
+  }
+
+  if (transform > WL_OUTPUT_TRANSFORM_FLIPPED_270) {
+    weston_log("set_output_transform failed, invalid transform %u\n", transform);
+    return;
+  }
+
+  req = calloc(1, sizeof(*req));
+  if (req)
+    req->output_name = strdup(output_name);
+  if (!req || !req->output_name) {
+    free(req);
+    wl_client_post_no_memory(client);
+    return;
+  }
+  req->compositor = compositor;
+  req->transform = transform;
+
+  if (!wl_event_loop_add_idle(wl_display_get_event_loop(compositor->wl_display),
+                              apply_output_transform, req)) {
+    free(req->output_name);
+    free(req);
+    wl_client_post_no_memory(client);
+  }
 }
 
 void destroy(struct wl_client *client, struct wl_resource *resource) {
@@ -148,7 +224,7 @@ bind_weston_qti_extn(struct wl_client *client, void *data, uint32_t version, uin
  */
 WL_EXPORT int weston_qti_extn_setup(struct weston_compositor *compositor) {
   weston_log("weston_qti_extn_setup::Invoked\n");
-  if (!wl_global_create(compositor->wl_display, &weston_qti_extn_interface, 1,
+  if (!wl_global_create(compositor->wl_display, &weston_qti_extn_interface, 2,
                         compositor, bind_weston_qti_extn)) {
     return -1;
   }

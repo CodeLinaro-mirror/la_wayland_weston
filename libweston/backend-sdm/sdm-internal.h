@@ -326,6 +326,17 @@ struct drm_output {
 	enum dpms_enum dpms; //tracks dpms level of output
 	int display_id;
 	int retire_fence_fd;
+
+	/* fb on screen, held until the next one replaces it */
+	struct drm_fb *scanout_fb;
+
+	/* runtime rotation: pre-rotation geometry kept while frozen */
+	bool committed_valid;
+	uint32_t committed_transform;
+	int32_t committed_width, committed_height;
+	bool rotation_freeze;
+	struct timespec rotation_freeze_start;
+	struct wl_event_source *rotation_timer;
 };
 
 static inline struct drm_head *
@@ -356,10 +367,18 @@ void
 sdm_weston_transformed_rect(struct drm_output *output,
 				 pixman_box32_t *tbox, pixman_box32_t box);
 
+/* Like sdm_weston_transformed_rect() with the pre-rotation output geometry. */
+void
+sdm_weston_unrotated_rect(struct drm_output *output,
+			  pixman_box32_t *tbox, pixman_box32_t box);
+
 void
 sdm_weston_global_transform_rect(struct weston_view *ev,
 				pixman_box32_t *box, float *x1, float *y1,
 				float *x2, float *y2);
+
+void
+drm_output_update_rotation_freeze(struct drm_output *output);
 
 static inline bool
 drm_view_transform_supported(struct weston_view *ev, struct weston_output *output)
