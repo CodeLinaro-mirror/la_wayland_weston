@@ -2431,7 +2431,8 @@ wet_config_find_output_mirror(struct weston_output *output,
 			goto out;
 		}
 
-		free(output_name);
+		*mirror_key_value = NULL;
+		free(mirror_of_key);
 	}
 
 	ret = -1;
