@@ -5141,9 +5141,11 @@ err_drm_device:
 	}
 	drm_backend_destroy_all_drm_devices(b);
 err_udev:
+	wl_list_remove(&b->session_listener.link);
 	udev_unref(b->udev);
 err_launcher:
 	weston_launcher_destroy(compositor->launcher);
+	compositor->launcher = NULL;
 err_compositor:
 	weston_log_scope_destroy(b->debug);
 	wl_list_remove(&b->base.link);
