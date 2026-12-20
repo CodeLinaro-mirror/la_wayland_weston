@@ -4814,13 +4814,13 @@ drm_device_create(struct drm_backend *backend,
 
 	if (init_kms_caps(device) < 0) {
 		weston_log("failed to initialize kms\n");
-		goto err;
+		goto err_device;
 	}
 
 	res = drmModeGetResources(device->kms_device->fd);
 	if (!res) {
 		weston_log("Failed to get drmModeRes\n");
-		goto err;
+		goto err_device;
 	}
 
 	loop = wl_display_get_event_loop(compositor->wl_display);
@@ -4858,7 +4858,11 @@ drm_device_create(struct drm_backend *backend,
 
 err_res:
 	drmModeFreeResources(res);
-err:
+	return NULL;
+
+err_device:
+	hash_table_destroy(device->gem_handle_refcnt);
+	free(device);
 	return NULL;
 }
 
