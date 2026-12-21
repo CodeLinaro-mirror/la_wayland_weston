@@ -74,7 +74,7 @@ drm_backend_create_gl_renderer(struct drm_backend *b)
 	};
 	struct gl_renderer_display_options options = {
 		.egl_platform = EGL_PLATFORM_SURFACELESS_MESA,
-		.egl_native_display = NULL,
+		.egl_native_display = b->gbm,
 		.formats = format,
 		.formats_count = format[1] ? 2 : 1,
 	};
